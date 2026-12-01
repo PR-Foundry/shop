@@ -38,7 +38,23 @@
 			</div>
 		</div>
 
+		<div v-if="skipped.length" class="mt-4 rounded-lg border border-outline-gray-1 p-3">
+			<p class="text-base font-medium text-ink-gray-8">Pages not published</p>
+			<p class="mt-0.5 text-p-sm text-ink-gray-6">
+				Your site already serves these addresses, so Shop left them alone.
+			</p>
+			<ul class="mt-2 divide-y divide-outline-gray-1">
+				<li v-for="page in skipped" :key="page.route" class="flex items-center justify-between gap-3 py-2">
+					<span class="min-w-0 text-p-sm text-ink-gray-7">
+						<span class="font-medium">/{{ page.route }}</span> {{ page.reason }}
+					</span>
+					<Button @click="askPublish(page)">Publish anyway</Button>
+				</li>
+			</ul>
+		</div>
+
 		<Dialog v-model="showConfirm" :options="confirmOptions" />
+		<Dialog v-model="showForce" :options="forceOptions" />
 	</div>
 </template>
 
@@ -56,6 +72,11 @@ interface Theme {
 	active: boolean
 }
 
+interface SkippedPage {
+	route: string
+	reason: string
+}
+
 const emit = defineEmits<{ applied: [] }>()
 
 const applying = ref('')
@@ -63,6 +84,38 @@ const showConfirm = ref(false)
 const pending = ref<Theme | null>(null)
 
 const themes = createResource({ url: 'shop.themes.list_themes', auto: true })
+const skippedResource = createResource({ url: 'shop.themes.list_skipped_pages', auto: true })
+const skipped = computed<SkippedPage[]>(() => skippedResource.data || [])
+const showForce = ref(false)
+const pendingPage = ref<SkippedPage | null>(null)
+const forceOptions = computed(() => ({
+	title: `Publish /${pendingPage.value?.route || ''} anyway`,
+	message:
+		'Your site already serves this address. Publishing puts the Shop page there as well, and Shop may then answer instead of the existing page.',
+	size: 'sm',
+	actions: [{ label: 'Publish anyway', variant: 'solid', theme: 'red', onClick: publishAnyway }],
+}))
+
+function askPublish(page: SkippedPage) {
+	pendingPage.value = page
+	showForce.value = true
+}
+
+async function publishAnyway() {
+	const page = pendingPage.value
+	if (!page) return
+	showForce.value = false
+	try {
+		await call('shop.themes.publish_skipped_page', { route: page.route })
+		toast.success(`/${page.route} is now published`)
+		skippedResource.reload()
+		emit('applied')
+	} catch (error) {
+		const messages = (error as { messages?: string[] }).messages
+		toast.error(messages?.[0] || 'Could not publish the page')
+	}
+}
+
 const rows = computed<Theme[]>(() => themes.data || [])
 
 const confirmOptions = computed(() => ({
@@ -87,6 +140,7 @@ async function apply() {
 		await call('shop.themes.apply_theme', { group: theme.group })
 		toast.success(`${theme.title} is live on your storefront`)
 		themes.reload()
+		skippedResource.reload()
 		emit('applied')
 	} catch (error) {
 		const messages = (error as { messages?: string[] }).messages

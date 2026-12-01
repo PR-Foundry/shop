@@ -3,11 +3,13 @@ from frappe.tests import IntegrationTestCase
 from frappe.utils import add_days, nowdate
 
 from shop.storefront import cart, checkout
+from shop.tests.demo_data import uses_demo_data
 
 BUYER = {"email": "coupon-buyer@example.com", "full_name": "Coupon Buyer"}
 ADDRESS = {"address_line1": "3 Offer Lane", "city": "Bengaluru", "country": "India"}
 
 
+@uses_demo_data
 class TestCoupons(IntegrationTestCase):
 	def setUp(self):
 		frappe.db.delete("Shop Cart")
@@ -73,6 +75,7 @@ def make_coupon(code, valid_upto=None, maximum_use=0, used=0):
 	return code
 
 
+@uses_demo_data
 class TestCouponLifecycle(IntegrationTestCase):
 	def setUp(self):
 		frappe.db.delete("Shop Cart")

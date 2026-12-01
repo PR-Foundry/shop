@@ -10,6 +10,7 @@ def after_install():
 	# PR-Foundry fork patch (framework#393): the default theme is a first-install
 	# decision only. Migrate must never publish pages or touch the home page.
 	apply_default_theme()
+	report_skipped_pages()
 	warn_if_signup_disabled()
 
 
@@ -22,6 +23,18 @@ def setup():
 	sync_templates()
 	sync_agent()
 	warn_if_server_scripts_disabled()
+
+
+def report_skipped_pages():
+	"""Say, where the installer sees it, which theme pages were not published and why."""
+	from shop.themes import get_skipped_pages
+
+	for entry in get_skipped_pages():
+		click.secho(
+			f"Shop did not publish /{entry['route']}: {entry['reason']}. "
+			"Review it under Shop Settings and publish it there if you want it.",
+			fg="yellow",
+		)
 
 
 def warn_if_signup_disabled():
@@ -83,9 +96,11 @@ def warn_if_server_scripts_disabled():
 def demo_data_opted_in() -> bool:
 	"""PR-Foundry fork patch (framework#393): demo data is written only on explicit opt-in.
 
-	Opt in with the env var SHOP_DEMO_DATA=1 or the site config key shop_demo_data.
+	Opt in with the env var SHOP_DEMO_DATA=1 or, inside one test run, the flag
+	frappe.flags.shop_demo_data. Never a site-config key: that would outlive the run and
+	write demo rows into the site on every later test run.
 	"""
-	return bool(os.environ.get("SHOP_DEMO_DATA") == "1" or frappe.conf.get("shop_demo_data"))
+	return bool(os.environ.get("SHOP_DEMO_DATA") == "1" or frappe.flags.get("shop_demo_data"))
 
 
 def before_tests():

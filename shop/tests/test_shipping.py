@@ -2,11 +2,13 @@ import frappe
 from frappe.tests import IntegrationTestCase
 
 from shop.storefront import cart, checkout, orders
+from shop.tests.demo_data import uses_demo_data
 
 BUYER = {"email": "shipping-buyer@example.com", "full_name": "Shipping Buyer"}
 ADDRESS = {"address_line1": "8 Freight Road", "city": "Bengaluru", "country": "India"}
 
 
+@uses_demo_data
 class TestShipping(IntegrationTestCase):
 	def setUp(self):
 		frappe.db.delete("Shop Cart")

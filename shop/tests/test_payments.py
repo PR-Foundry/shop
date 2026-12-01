@@ -2,11 +2,13 @@ import frappe
 from frappe.tests import IntegrationTestCase
 
 from shop.storefront import cart, checkout
+from shop.tests.demo_data import uses_demo_data
 
 BUYER = {"email": "payer@example.com", "full_name": "Pay Er", "phone": "9999900000"}
 ADDRESS = {"address_line1": "9 Gateway Rd", "city": "Bengaluru", "country": "India", "pincode": "560002"}
 
 
+@uses_demo_data
 class TestPayments(IntegrationTestCase):
 	def setUp(self):
 		frappe.db.delete("Shop Cart")

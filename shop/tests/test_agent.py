@@ -3,8 +3,10 @@ from frappe.tests import IntegrationTestCase
 
 from shop.agent import setup as agent_setup
 from shop.agent import tools
+from shop.tests.demo_data import uses_demo_data
 
 
+@uses_demo_data
 class TestAgentTools(IntegrationTestCase):
 	def test_every_tool_is_registered_with_flow(self):
 		if "flow" not in frappe.get_installed_apps():

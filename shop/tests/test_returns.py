@@ -5,6 +5,7 @@ from shop.api import fulfillment as fulfillment_api
 from shop.api import returns as returns_api
 from shop.fulfillment import service
 from shop.storefront import cart, checkout, returns
+from shop.tests.demo_data import uses_demo_data
 
 BUYER = {"email": "returns-buyer@example.com", "full_name": "Returns Buyer"}
 ADDRESS = {
@@ -16,6 +17,7 @@ ADDRESS = {
 }
 
 
+@uses_demo_data
 class TestReturns(IntegrationTestCase):
 	def setUp(self):
 		frappe.db.delete("Shop Cart")

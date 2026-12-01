@@ -4,11 +4,13 @@ from frappe.tests import IntegrationTestCase
 from shop.api import analytics, carts, customers, discounts, inventory, orders, products, reviews, settings
 from shop.storefront import cart as storefront_cart
 from shop.storefront import checkout
+from shop.tests.demo_data import uses_demo_data
 
 BUYER = {"email": "admin-test-buyer@example.com", "full_name": "Admin Test Buyer"}
 ADDRESS = {"address_line1": "11 Admin Way", "city": "Bengaluru", "country": "India"}
 
 
+@uses_demo_data
 class TestAdminApi(IntegrationTestCase):
 	def setUp(self):
 		frappe.db.delete("Shop Cart")

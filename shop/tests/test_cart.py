@@ -2,8 +2,10 @@ import frappe
 from frappe.tests import IntegrationTestCase
 
 from shop.storefront import cart
+from shop.tests.demo_data import uses_demo_data
 
 
+@uses_demo_data
 class TestCart(IntegrationTestCase):
 	def setUp(self):
 		frappe.db.delete("Shop Cart")

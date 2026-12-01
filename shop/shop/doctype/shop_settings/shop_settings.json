@@ -32,6 +32,7 @@
   "payment_gateway_account",
   "tax_template",
   "theme_pages_section",
+  "skipped_theme_pages",
   "theme_pages"
  ],
  "fields": [
@@ -193,6 +194,13 @@
    "fieldname": "theme_pages_section",
    "fieldtype": "Section Break",
    "label": "Theme Pages"
+  },
+  {
+   "fieldname": "skipped_theme_pages",
+   "fieldtype": "Small Text",
+   "label": "Skipped Theme Pages",
+   "read_only": 1,
+   "description": "Theme pages Shop did not publish because the route is already served. Publish them from the storefront admin."
   },
   {
    "fieldname": "theme_pages",

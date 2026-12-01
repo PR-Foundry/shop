@@ -2,21 +2,11 @@ import frappe
 from frappe.tests import IntegrationTestCase
 
 from shop import demo
+from shop.tests.demo_data import uses_demo_data
 
 
+@uses_demo_data
 class TestDemo(IntegrationTestCase):
-	@classmethod
-	def setUpClass(cls):
-		super().setUpClass()
-		# These tests need the demo catalogue, so they opt in themselves (framework#393).
-		frappe.conf.shop_demo_data = 1
-		try:
-			from shop.install import before_tests
-
-			before_tests()
-		finally:
-			frappe.conf.pop("shop_demo_data", None)
-
 	def test_setup_is_idempotent(self):
 		demo.setup()
 		demo.setup()

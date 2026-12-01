@@ -2,8 +2,10 @@ import frappe
 from frappe.tests import IntegrationTestCase
 
 from shop.storefront import catalog, product
+from shop.tests.demo_data import uses_demo_data
 
 
+@uses_demo_data
 class TestCatalog(IntegrationTestCase):
 	def test_listing_returns_published_products(self):
 		result = catalog.get_products()
