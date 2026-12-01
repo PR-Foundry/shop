@@ -129,6 +129,9 @@ def cart_payload(cart) -> dict:
 			"is_empty": True,
 			"subtotal": 0,
 			"formatted_subtotal": pricing.format_amount(0),
+			"extra_lines": [],
+			"extra_total": 0,
+			"formatted_extra_total": pricing.format_amount(0),
 			"coupon": None,
 			"discount": 0,
 			"total": 0,
@@ -153,13 +156,32 @@ def cart_payload(cart) -> dict:
 		)
 	coupon, discount = applied_discount(cart, subtotal)
 	shipping = shipping_charge(subtotal - discount)
-	total = subtotal - discount + shipping
+	extras = []
+	extra_total = 0.0
+	for line in extra_lines(cart):
+		amount = flt(line["rate"]) * flt(line["qty"])
+		extra_total += amount
+		extras.append(
+			{
+				**line,
+				"qty": display_qty(line["qty"]),
+				"formatted_rate": pricing.format_amount(line["rate"]),
+				"amount": amount,
+				"formatted_amount": pricing.format_amount(amount),
+			}
+		)
+	# Extra lines (deposits) are charged in full: never discounted, never counted
+	# towards free shipping, exactly as create_sales_order books them.
+	total = subtotal + extra_total - discount + shipping
 	return {
 		"items": items,
 		"item_count": display_qty(sum(flt(row.qty) for row in cart.items)),
 		"is_empty": False,
 		"subtotal": subtotal,
 		"formatted_subtotal": pricing.format_amount(subtotal),
+		"extra_lines": extras,
+		"extra_total": extra_total,
+		"formatted_extra_total": pricing.format_amount(extra_total),
 		"coupon": coupon,
 		"discount": discount,
 		"formatted_discount": pricing.format_amount(discount),
@@ -167,6 +189,59 @@ def cart_payload(cart) -> dict:
 		"formatted_shipping": pricing.format_amount(shipping) if shipping else "Free",
 		"total": total,
 		"formatted_total": pricing.format_amount(total),
+	}
+
+
+EXTRA_LINES_HOOK = "shop_cart_extra_lines"
+EXTRA_LINE_REFUSED = "Shop extra cart line refused"
+
+
+def extra_lines(cart) -> list[dict]:
+	"""Lines other apps charge with the cart's products, such as container deposits.
+
+	PR-Foundry fork patch (PR-Foundry/framework#388); the hook is documented in
+	``docs/hooks.md``. Each ``shop_cart_extra_lines`` hook is called with the cart's
+	product lines and the Shop company and price list, and returns the lines its
+	app will charge on the Sales Order. The cart shows them and counts them in its
+	total, and ``create_sales_order`` books them as given, so the shopper pays what
+	the cart showed. Shop prices nothing here: each rate is the provider's own.
+	"""
+	if not cart or not cart.items:
+		return []
+	settings = frappe.get_cached_doc("Shop Settings")
+	products = [{"item_code": row.item_code, "qty": flt(row.qty)} for row in cart.items]
+	lines = []
+	for path in frappe.get_hooks(EXTRA_LINES_HOOK):
+		provided = frappe.get_attr(path)(
+			products=[dict(p) for p in products],
+			company=settings.company,
+			price_list=settings.price_list,
+		)
+		for line in provided or []:
+			lines.append(_checked_extra_line(path, line))
+	return lines
+
+
+def _checked_extra_line(path: str, line: dict) -> dict:
+	"""Refuse a malformed line loudly: a silent zero would undercharge the order.
+
+	The operator gets the hook and the line in an Error Log; the shopper, who may
+	be a guest, gets a plain refusal without internal names.
+	"""
+	item_code = line.get("item_code") if isinstance(line, dict) else None
+	qty = flt(line.get("qty")) if item_code else 0
+	rate = line.get("rate") if item_code else None
+	if not isinstance(item_code, str) or qty <= 0 or rate is None:
+		frappe.log_error(
+			title=EXTRA_LINE_REFUSED,
+			message=f"{path} returned a malformed extra cart line: {line!r}",
+		)
+		frappe.throw(_("Your cart could not be priced. Please try again later."), title=_("Cart unavailable"))
+	return {
+		"item_code": item_code,
+		"item_name": frappe.get_cached_value("Item", item_code, "item_name") or item_code,
+		"qty": qty,
+		"rate": flt(rate),
 	}
 
 
