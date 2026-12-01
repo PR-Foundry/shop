@@ -7,6 +7,10 @@ import frappe
 
 def after_install():
 	setup()
+	# PR-Foundry fork patch (framework#393): the default theme is a first-install
+	# decision only. Migrate must never publish pages or touch the home page.
+	apply_default_theme()
+	warn_if_signup_disabled()
 
 
 def after_migrate():
@@ -16,16 +20,22 @@ def after_migrate():
 def setup():
 	create_shop_manager_role()
 	sync_templates()
-	apply_default_theme()
 	sync_agent()
-	enable_customer_signup()
 	warn_if_server_scripts_disabled()
 
 
-def enable_customer_signup():
-	"""Shoppers need accounts to track orders, so the store cannot ship with signup off."""
+def warn_if_signup_disabled():
+	"""PR-Foundry fork patch (framework#393): sign-up is the site's own security choice.
+
+	Shop's guest checkout creates the Customer itself, so it never needs sign-up. Report
+	the setting; never write it.
+	"""
 	if frappe.db.get_single_value("Website Settings", "disable_signup"):
-		frappe.db.set_single_value("Website Settings", "disable_signup", 0)
+		click.secho(
+			"Sign-up is disabled on this site. Shop leaves it that way: guest checkout "
+			"does not need an account.",
+			fg="yellow",
+		)
 
 
 def sync_agent():
@@ -70,8 +80,18 @@ def warn_if_server_scripts_disabled():
 		)
 
 
+def demo_data_opted_in() -> bool:
+	"""PR-Foundry fork patch (framework#393): demo data is written only on explicit opt-in.
+
+	Opt in with the env var SHOP_DEMO_DATA=1 or the site config key shop_demo_data.
+	"""
+	return bool(os.environ.get("SHOP_DEMO_DATA") == "1" or frappe.conf.get("shop_demo_data"))
+
+
 def before_tests():
 	frappe.clear_cache()
+	if not demo_data_opted_in():
+		return
 	from shop.demo import setup as setup_demo_data
 
 	setup_demo_data()

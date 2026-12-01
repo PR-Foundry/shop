@@ -167,7 +167,7 @@
    "label": "Payments"
   },
   {
-   "default": "1",
+   "default": "0",
    "fieldname": "enable_cod",
    "fieldtype": "Check",
    "label": "Enable Cash on Delivery"

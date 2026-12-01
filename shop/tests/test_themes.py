@@ -11,11 +11,22 @@ class TestThemes(IntegrationTestCase):
 			reset_theme(settings.active_theme)
 
 	def test_ensure_default_theme_publishes_lowest_order_theme(self):
+		from shop.themes import route_owner, template_pages
+
+		# A site's own pages win (framework#393), so count only the routes that are free.
+		free = [
+			name
+			for name in template_pages("frappe")
+			if not route_owner(frappe.db.get_value("Builder Page", name, "route"))
+		]
 		ensure_default_theme()
 		settings = frappe.get_doc("Shop Settings")
 		self.assertEqual(settings.active_theme, "frappe")
-		live_pages = frappe.get_all("Builder Page", filters={"is_template": 0}, fields=["route", "published"])
-		self.assertEqual(len(live_pages), 11)
+		live_pages = frappe.get_all(
+			"Builder Page", filters={"is_template": 0, "app": ["is", "not set"], "name": ["like", "%-live%"]},
+			fields=["route", "published"],
+		)
+		self.assertEqual(len(live_pages), len(free))
 		self.assertTrue(all(page.published for page in live_pages))
 
 	def test_ensure_default_theme_is_a_noop_once_a_theme_is_active(self):

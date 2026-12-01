@@ -38,7 +38,8 @@ def home_preview(group: str) -> str | None:
 def ensure_default_theme():
 	"""Apply the lowest-order theme so a fresh install has a live storefront.
 
-	Runs on every install/migrate but is a no-op once any theme is active.
+	Called on first install only (PR-Foundry fork patch, framework#393) and a no-op
+	once any theme is active.
 	"""
 	settings = frappe.get_cached_doc("Shop Settings")
 	if settings.active_theme:
@@ -72,7 +73,7 @@ def apply_theme(group: str) -> None:
 			clone_template(template, group, settings)
 	settings.active_theme = group
 	settings.save(ignore_permissions=True)
-	set_home_page()
+	set_home_page(settings)
 	clear_render_cache()
 
 
@@ -112,8 +113,51 @@ def republish(name: str):
 	page.save(ignore_permissions=True)
 
 
+def route_owner(route: str) -> str | None:
+	"""PR-Foundry fork patch (framework#393): what already serves `route`, if anything.
+
+	Only things the site owns count: a published Builder Page, a Web Page, a website
+	Item Group, or a www file in any app other than Shop. Shop's own tracked pages are
+	never passed here (they are republished in place).
+	"""
+	route = (route or "").strip("/")
+	own = [row.page for row in frappe.get_doc("Shop Settings").theme_pages]
+	if frappe.db.exists(
+		"Builder Page", {"route": route, "published": 1, "is_template": 0, "name": ["not in", own or [""]]}
+	):
+		return "a published Builder page"
+	if frappe.db.exists("Web Page", {"route": route, "published": 1}):
+		return "a Web Page"
+	if frappe.db.exists("Item Group", {"route": route, "show_in_website": 1}):
+		return "an Item Group"
+	import os
+
+	for app in frappe.get_installed_apps():
+		if app == "shop":
+			continue
+		base = os.path.join(frappe.get_app_path(app, "www"), *route.split("/"))
+		if any(os.path.exists(base + ext) for ext in (".html", ".md", ".py")) or os.path.exists(
+			os.path.join(base, "index.html")
+		):
+			return f"a www file in {app}"
+	return None
+
+
 def clone_template(template_name: str, group: str, settings):
 	template = frappe.get_doc("Builder Page", template_name)
+	owner = route_owner(template.route)
+	if owner:
+		frappe.logger("shop").warning(
+			f"Shop did not publish '{template.route}': the route is already served by {owner}."
+		)
+		frappe.msgprint(
+			_("Shop did not publish /{0}: the route is already served by {1}.").format(
+				template.route, owner
+			),
+			indicator="orange",
+			alert=True,
+		)
+		return
 	clone = frappe.copy_doc(template)
 	clone.page_name = live_page_name(template.page_name)
 	clone.is_template = 0
@@ -144,7 +188,14 @@ def live_page_name(page_name: str) -> str:
 	return name
 
 
-def set_home_page():
+def set_home_page(settings=None):
+	"""PR-Foundry fork patch (framework#393): only fill an empty home page, and only
+	when Shop actually published the page it points at. A site's own choice stays."""
+	if frappe.db.get_single_value("Builder Settings", "home_page"):
+		return
+	settings = settings or frappe.get_doc("Shop Settings")
+	if not any(row.route == HOME_ROUTE and frappe.db.exists("Builder Page", row.page) for row in settings.theme_pages):
+		return
 	frappe.db.set_value("Builder Settings", None, "home_page", HOME_ROUTE)
 	frappe.cache.delete_key("home_page")
 
@@ -177,7 +228,7 @@ def refresh_theme(group: str):
 		else:
 			clone_template(template_name, group, settings)
 	settings.save(ignore_permissions=True)
-	set_home_page()
+	set_home_page(settings)
 	clear_render_cache()
 
 
