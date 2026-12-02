@@ -2,6 +2,7 @@ import frappe
 from frappe.tests import IntegrationTestCase
 
 from shop.storefront import cart, checkout, orders
+from shop.tests.demo_data import uses_demo_data
 from shop.tests.own_delivery import own_delivery
 
 BUYER = {"email": "jane@example.com", "full_name": "Jane Doe", "phone": "9999999999"}
@@ -14,6 +15,8 @@ ADDRESS = {
 }
 
 
+# Uses SHOP-DEMO items; it passed only while a demo happened to be on the site (framework#396).
+@uses_demo_data
 class TestCheckout(IntegrationTestCase):
 	def setUp(self):
 		# Delivery and Shop Settings are the test's own, not the site's (framework#396).

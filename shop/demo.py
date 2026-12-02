@@ -1,6 +1,8 @@
 import frappe
 
 DEMO_PREFIX = "SHOP-DEMO-"
+COUPON_CODE = "WELCOME10"
+COUPON_RULE_TITLE = "Shop welcome offer"
 ITEM_GROUP = "Products"
 STOCK_QTY = 25
 IMAGE_VERSION = 2
@@ -185,11 +187,11 @@ def cleanup_slug(name: str) -> str:
 
 
 def create_coupon(company):
-	if not frappe.db.exists("Pricing Rule", {"title": "Shop welcome offer"}):
+	if not frappe.db.exists("Pricing Rule", {"title": COUPON_RULE_TITLE}):
 		frappe.get_doc(
 			{
 				"doctype": "Pricing Rule",
-				"title": "Shop welcome offer",
+				"title": COUPON_RULE_TITLE,
 				"apply_on": "Transaction",
 				"price_or_product_discount": "Price",
 				"selling": 1,
@@ -200,14 +202,14 @@ def create_coupon(company):
 				"discount_percentage": 10,
 			}
 		).insert(ignore_permissions=True)
-	if not frappe.db.exists("Coupon Code", {"coupon_code": "WELCOME10"}):
+	if not frappe.db.exists("Coupon Code", {"coupon_code": COUPON_CODE}):
 		frappe.get_doc(
 			{
 				"doctype": "Coupon Code",
 				"coupon_name": "Welcome 10 percent",
 				"coupon_type": "Promotional",
-				"coupon_code": "WELCOME10",
-				"pricing_rule": frappe.db.get_value("Pricing Rule", {"title": "Shop welcome offer"}),
+				"coupon_code": COUPON_CODE,
+				"pricing_rule": frappe.db.get_value("Pricing Rule", {"title": COUPON_RULE_TITLE}),
 			}
 		).insert(ignore_permissions=True)
 
@@ -287,6 +289,21 @@ def teardown():
 	delete_stock_entries()
 	delete_prices()
 	delete_items()
+	delete_coupon()
+
+
+def delete_coupon():
+	"""Remove the demo's WELCOME10 coupon and its "Shop welcome offer" Pricing Rule.
+
+	PR-Foundry fork patch (PR-Foundry/framework#396). create_coupon makes both, and
+	teardown left them: a Grand Total 10% Pricing Rule that outlives the demo goes on
+	discounting the company's real sales documents. The coupon goes first: it links
+	the rule.
+	"""
+	for name in frappe.get_all("Coupon Code", filters={"coupon_code": COUPON_CODE}, pluck="name"):
+		frappe.delete_doc("Coupon Code", name, ignore_permissions=True, force=True)
+	for name in frappe.get_all("Pricing Rule", filters={"title": COUPON_RULE_TITLE}, pluck="name"):
+		frappe.delete_doc("Pricing Rule", name, ignore_permissions=True, force=True)
 
 
 def delete_products_and_collections():
@@ -300,6 +317,7 @@ def delete_products_and_collections():
 
 
 def delete_stock_entries():
+	started = frappe.utils.now_datetime()
 	entries = frappe.get_all(
 		"Stock Entry Detail",
 		filters={"item_code": ["like", f"{DEMO_PREFIX}%"]},
@@ -308,10 +326,32 @@ def delete_stock_entries():
 	)
 	for name in entries:
 		entry = frappe.get_doc("Stock Entry", name)
+		created = entry.creation
 		if entry.docstatus == 1:
 			entry.flags.ignore_permissions = True
 			entry.cancel()
 		frappe.delete_doc("Stock Entry", name, ignore_permissions=True, force=True)
+		# The cancel leaves the entry's stock and GL rows (originals and reversals); with
+		# the entry gone they point at nothing, so they go with it (PR-Foundry/framework#396),
+		# as ERPNext's own delete_linked_ledger_entries does. Only this entry's rows: a
+		# deleted entry's name can come back from the naming series, so rows older than
+		# this entry belong to someone else.
+		frappe.db.delete(
+			"Stock Ledger Entry",
+			{
+				"voucher_type": "Stock Entry",
+				"voucher_no": name,
+				"item_code": ["like", f"{DEMO_PREFIX}%"],
+				"creation": [">=", created],
+			},
+		)
+		frappe.db.delete(
+			"GL Entry", {"voucher_type": "Stock Entry", "voucher_no": name, "creation": [">=", created]}
+		)
+	# The cancels queue item-and-warehouse reposts for the demo items; they go too.
+	frappe.db.delete(
+		"Repost Item Valuation", {"item_code": ["like", f"{DEMO_PREFIX}%"], "creation": [">=", started]}
+	)
 
 
 def delete_prices():
