@@ -4,6 +4,7 @@ from frappe.utils import add_days, nowdate
 
 from shop.storefront import cart, checkout
 from shop.tests.demo_data import uses_demo_data
+from shop.tests.own_delivery import own_delivery
 
 BUYER = {"email": "coupon-buyer@example.com", "full_name": "Coupon Buyer"}
 ADDRESS = {"address_line1": "3 Offer Lane", "city": "Bengaluru", "country": "India"}
@@ -12,6 +13,8 @@ ADDRESS = {"address_line1": "3 Offer Lane", "city": "Bengaluru", "country": "Ind
 @uses_demo_data
 class TestCoupons(IntegrationTestCase):
 	def setUp(self):
+		# Delivery and Shop Settings are the test's own, not the site's (framework#396).
+		own_delivery(self)
 		frappe.db.delete("Shop Cart")
 		if hasattr(frappe.local, "request"):
 			del frappe.local.request
@@ -78,6 +81,8 @@ def make_coupon(code, valid_upto=None, maximum_use=0, used=0):
 @uses_demo_data
 class TestCouponLifecycle(IntegrationTestCase):
 	def setUp(self):
+		# Delivery and Shop Settings are the test's own, not the site's (framework#396).
+		own_delivery(self)
 		frappe.db.delete("Shop Cart")
 		if hasattr(frappe.local, "request"):
 			del frappe.local.request

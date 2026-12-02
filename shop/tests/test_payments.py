@@ -3,6 +3,7 @@ from frappe.tests import IntegrationTestCase
 
 from shop.storefront import cart, checkout
 from shop.tests.demo_data import uses_demo_data
+from shop.tests.own_delivery import own_delivery
 
 BUYER = {"email": "payer@example.com", "full_name": "Pay Er", "phone": "9999900000"}
 ADDRESS = {"address_line1": "9 Gateway Rd", "city": "Bengaluru", "country": "India", "pincode": "560002"}
@@ -25,6 +26,8 @@ def _gateway_account_for(company):
 @uses_demo_data
 class TestPayments(IntegrationTestCase):
 	def setUp(self):
+		# Delivery and Shop Settings are the test's own, not the site's (framework#396).
+		own_delivery(self)
 		frappe.db.delete("Shop Cart")
 		if hasattr(frappe.local, "request"):
 			del frappe.local.request
