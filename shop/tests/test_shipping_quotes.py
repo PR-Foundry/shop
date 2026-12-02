@@ -1,0 +1,388 @@
+"""Regression tests for PR-Foundry/framework#396: the ``shop_shipping_quotes`` hook.
+
+Upstream Shop could charge only its flat rate, so a courier app had no way to quote
+or book delivery at Shop checkout. These tests drive the real checkout with a test
+provider registered on the hook. Fixtures and isolation come from
+``test_checkout_identity`` (a savepoint, ``frappe.db.commit`` suppressed, rolled back
+in tearDown; Shop Settings restored by that rollback).
+
+Each test names the mutation it fails against.
+"""
+
+import typing
+from unittest.mock import patch
+
+import frappe
+
+from shop.fulfillment import provider as fulfillment_provider
+from shop.fulfillment import service as fulfillment_service
+from shop.storefront import cart as cart_module
+from shop.storefront import checkout, orders
+from shop.tests.test_checkout_identity import ADDRESS, PRODUCT_RATE, SHIPPING, CheckoutIdentityTestCase
+
+QUOTES_PATH = "shop.tests.test_shipping_quotes.provide_quotes"
+SEARCH_PATH = "shop.tests.test_shipping_quotes.search_points"
+COURIER = "test396:courier"
+LOCKER = "test396:locker"
+RULED = "test396:ruled"
+COURIER_AMOUNT = 35
+LOCKER_AMOUNT = 28
+RULE_AMOUNT = 52
+
+# Set per test, read by the provider below.
+_provider = {"options": None, "calls": []}
+
+
+def provide_quotes(products, order_value, company, currency, price_list, address, phone, pickup_point):
+	_provider["calls"].append(
+		{"products": products, "order_value": order_value, "address": address, "phone": phone, "pickup_point": pickup_point}
+	)
+	if _provider["options"] is not None:
+		return _provider["options"]
+	return [
+		{"key": COURIER, "label": "Test courier to your door", "amount": COURIER_AMOUNT},
+		{
+			"key": LOCKER,
+			"label": "Test locker",
+			"amount": LOCKER_AMOUNT,
+			"needs_pickup_point": True,
+			"pickup_point_label": "Locker",
+		},
+	]
+
+
+def search_points(query, lat, lng):
+	return [{"code": "LK-1", "name": f"Locker near {query}", "address": "1 Test Road", "secret": "x"}]
+
+
+class _QuotesCase(CheckoutIdentityTestCase):
+	def setUp(self):
+		super().setUp()
+		_provider["options"] = None
+		_provider["calls"] = []
+		self.gateway_patch = patch(
+			"shop.overrides.payment_request.ShopPaymentRequest.get_payment_url", return_value="/pay/396"
+		)
+
+	def _with_provider(self, fulfillment: dict | None = None, quotes: bool = True):
+		"""Only this test's provider: a site's own (za_courier_guy on dev) is hidden."""
+		real = frappe.get_hooks
+
+		def get_hooks(hook=None, *args, **kwargs):
+			if hook == cart_module.SHIPPING_QUOTES_HOOK:
+				return [QUOTES_PATH] if quotes else []
+			if hook == cart_module.PICKUP_SEARCH_HOOK:
+				return {LOCKER: [SEARCH_PATH]} if quotes else {}
+			if hook == "shop_fulfillment_providers" and fulfillment:
+				return {**real(hook), **fulfillment}
+			return real(hook, *args, **kwargs)
+
+		hook_patch = patch("frappe.get_hooks", side_effect=get_hooks)
+		hook_patch.start()
+		self.addCleanup(hook_patch.stop)
+
+	def _no_flat_rate(self):
+		frappe.db.set_single_value("Shop Settings", "flat_shipping_rate", 0)
+		frappe.clear_document_cache("Shop Settings", "Shop Settings")
+
+	def _place(self, shopper, **kwargs):
+		kwargs.setdefault("payment_method", "cod")
+		return checkout.place_order(
+			customer={"email": shopper, "full_name": "Shop 396", "phone": "+27821234567"},
+			address=ADDRESS,
+			**kwargs,
+		)
+
+	def _ruled(self, amount):
+		"""An ERPNext Shipping Rule that charges RULE_AMOUNT, quoted at ``amount``."""
+		rule = frappe.get_doc(
+			{
+				"doctype": "Shipping Rule",
+				"label": f"Shop 396 rule {frappe.generate_hash(length=5)}",
+				"shipping_rule_type": "Selling",
+				"calculate_based_on": "Fixed",
+				"shipping_amount": RULE_AMOUNT,
+				"company": self.company,
+				# Not Shop's shipping account: ERPNext would merge a second row on the same
+				# account into the rule's, hiding a double charge from these tests.
+				"account": frappe.db.get_value(
+					"Account",
+					{
+						"company": self.company,
+						"is_group": 0,
+						"root_type": "Income",
+						"disabled": 0,
+						"name": ["!=", self.shipping_account],
+					},
+					"name",
+				),
+				"cost_center": frappe.db.get_value("Company", self.company, "cost_center"),
+			}
+		).insert(ignore_permissions=True)
+		_provider["options"] = [
+			{"key": RULED, "label": "Ruled courier", "amount": amount, "shipping_rule": rule.name}
+		]
+		return rule.name
+
+
+class TestNoProvider(_QuotesCase):
+	def setUp(self):
+		super().setUp()
+		self._with_provider(quotes=False)
+
+	def test_with_no_provider_the_flat_rate_is_unchanged(self):
+		"""Mutations: offer no flat option without providers; honour a shipping_option
+		the page sends on a site with no provider; show a picker (providers true)."""
+		shopper = self._website_user()
+		cart = self._cart_as(shopper)
+
+		payload = cart_module.cart_payload(cart)
+		self.assertEqual(payload["shipping"], SHIPPING)
+		self.assertFalse(payload["shipping_pending"])
+		quotes = checkout.get_shipping_options(address=ADDRESS)
+		self.assertFalse(quotes["providers"])
+		self.assertEqual([o["key"] for o in quotes["options"]], [cart_module.FLAT_OPTION])
+
+		result = self._place(shopper, shipping_option=COURIER, shipping_amount=1)
+
+		order = frappe.get_doc("Sales Order", result["sales_order"])
+		self.assertEqual(checkout.shipping_charged(order), SHIPPING)
+		self.assertEqual(order.grand_total, 2 * PRODUCT_RATE + SHIPPING)
+		self.assertFalse(order.shipping_rule)
+
+
+	def test_with_no_provider_an_unset_flat_rate_is_still_free(self):
+		"""Mutations: offer the flat option only when configured (a store with neither a
+		flat rate nor a provider could take no order); require a choice there."""
+		self._no_flat_rate()
+		shopper = self._website_user()
+		cart = self._cart_as(shopper)
+
+		self.assertEqual(cart_module.cart_payload(cart)["formatted_shipping"], "Free")
+		quotes = checkout.get_shipping_options(address=ADDRESS)
+		self.assertEqual([(o["key"], o["amount"]) for o in quotes["options"]], [(cart_module.FLAT_OPTION, 0)])
+		order = frappe.get_doc("Sales Order", self._place(shopper)["sales_order"])
+		self.assertEqual(checkout.shipping_charged(order), 0)
+		self.assertEqual(order.grand_total, 2 * PRODUCT_RATE)
+
+
+class TestQuotes(_QuotesCase):
+	def setUp(self):
+		super().setUp()
+		self._with_provider()
+
+	def test_a_quote_is_shown(self):
+		"""Mutations: do not call the hook; leak shipping_rule/order_fields to the browser;
+		pass the provider the products before the coupon or without the address."""
+		self._cart_as(self._website_user())
+
+		quotes = checkout.get_shipping_options(address=ADDRESS, phone="+27821234567")
+
+		self.assertTrue(quotes["providers"])
+		by_key = {o["key"]: o for o in quotes["options"]}
+		self.assertEqual(set(by_key), {cart_module.FLAT_OPTION, COURIER, LOCKER})
+		self.assertEqual(by_key[COURIER]["amount"], COURIER_AMOUNT)
+		self.assertTrue(by_key[COURIER]["formatted_total"])
+		self.assertTrue(by_key[LOCKER]["needs_pickup_point"])
+		for option in quotes["options"]:
+			self.assertEqual(set(option) - {"formatted_amount", "formatted_total"}, set(cart_module.PUBLIC_OPTION_FIELDS))
+		[call] = _provider["calls"]
+		self.assertEqual(call["order_value"], 2 * PRODUCT_RATE)
+		self.assertEqual(call["address"]["city"], ADDRESS["city"])
+		self.assertEqual(call["phone"], "+27821234567")
+
+	def test_the_chosen_amount_is_the_order_charge_and_in_the_payment_request(self):
+		"""Mutations: charge the flat rate instead of the chosen option; drop the option's
+		row from the order; skip the post-insert shipping check (see the rule test)."""
+		shopper = self._website_user()
+		self._cart_as(shopper)
+
+		with self.gateway_patch:
+			result = self._place(
+				shopper, payment_method="gateway", shipping_option=COURIER, shipping_amount=COURIER_AMOUNT
+			)
+
+		order = frappe.get_doc("Sales Order", result["sales_order"])
+		self.assertEqual(checkout.shipping_charged(order), COURIER_AMOUNT)
+		self.assertEqual(order.grand_total, 2 * PRODUCT_RATE + COURIER_AMOUNT)
+		request_total = frappe.db.get_value(
+			"Payment Request", {"reference_name": order.name, "docstatus": 1}, "grand_total"
+		)
+		self.assertEqual(request_total, 2 * PRODUCT_RATE + COURIER_AMOUNT)
+		self.assertNotEqual(orders.shipping_label(order), "Free")
+
+	def test_a_changed_price_is_refused_before_anything_is_written(self):
+		"""Mutations: charge the fresh quote without comparing; compare after the Customer
+		is created; accept a missing shipping_amount."""
+		shopper = self._website_user()
+		self._cart_as(shopper)
+		customers = frappe.db.count("Customer")
+
+		for shown in (COURIER_AMOUNT - 5, None):
+			with self.assertRaises(frappe.ValidationError):
+				self._place(shopper, shipping_option=COURIER, shipping_amount=shown)
+
+		self.assertEqual(frappe.db.count("Customer"), customers)
+		self.assertFalse(frappe.db.exists("Sales Order", {"customer_name": "Shop 396"}))
+
+	def test_an_option_needing_a_pickup_point_is_refused_without_one(self):
+		"""Mutation: drop the needs_pickup_point check in chosen_shipping."""
+		shopper = self._website_user()
+		self._cart_as(shopper)
+
+		with self.assertRaises(frappe.ValidationError):
+			self._place(shopper, shipping_option=LOCKER, shipping_amount=LOCKER_AMOUNT)
+
+		result = self._place(shopper, shipping_option=LOCKER, shipping_amount=LOCKER_AMOUNT, pickup_point="LK-1")
+		self.assertEqual(_provider["calls"][-1]["pickup_point"], "LK-1")
+		order = frappe.get_doc("Sales Order", result["sales_order"])
+		self.assertEqual(checkout.shipping_charged(order), LOCKER_AMOUNT)
+
+	def test_an_unknown_or_unpriced_option_is_refused(self):
+		"""Mutations: fall back to the flat rate for an unknown key; accept amount None."""
+		shopper = self._website_user()
+		self._cart_as(shopper)
+		with self.assertRaises(frappe.ValidationError):
+			self._place(shopper, shipping_option="test396:gone", shipping_amount=1)
+		_provider["options"] = [{"key": COURIER, "label": "x", "amount": None, "message": "Too big"}]
+		with self.assertRaises(frappe.ValidationError):
+			self._place(shopper, shipping_option=COURIER, shipping_amount=0)
+
+	def test_a_choice_is_required_when_no_flat_rate_is_set(self):
+		"""Mutations: treat an unset flat rate as free delivery while a provider prices
+		it; show the cart's shipping as "Free" there."""
+		self._no_flat_rate()
+		shopper = self._website_user()
+		cart = self._cart_as(shopper)
+
+		payload = cart_module.cart_payload(cart)
+		self.assertTrue(payload["shipping_pending"])
+		self.assertNotEqual(payload["formatted_shipping"], "Free")
+		self.assertNotIn(
+			cart_module.FLAT_OPTION, [o["key"] for o in checkout.get_shipping_options(address=ADDRESS)["options"]]
+		)
+		with self.assertRaises(frappe.ValidationError):
+			self._place(shopper)
+		with self.assertRaises(frappe.ValidationError):
+			self._place(shopper, shipping_option=cart_module.FLAT_OPTION)
+
+	def test_a_malformed_option_refuses_the_quote(self):
+		"""Mutations: drop _checked_option's type checks; accept a negative amount or a
+		boolean; accept a duplicate key."""
+		self._cart_as(self._website_user())
+		for bad in (
+			[{"key": COURIER, "label": "x", "amount": "35"}],
+			[{"key": COURIER, "label": "x", "amount": -1}],
+			[{"key": COURIER, "label": "x", "amount": True}],
+			[{"label": "x", "amount": 1}],
+			[{"key": COURIER, "label": "x", "amount": 1}, {"key": COURIER, "label": "y", "amount": 2}],
+			["not a dict"],
+		):
+			_provider["options"] = bad
+			with self.assertRaises(frappe.ValidationError, msg=repr(bad)):
+				checkout.get_shipping_options(address=ADDRESS)
+		frappe.clear_messages()
+
+	def test_a_provider_may_set_only_custom_fields(self):
+		"""Mutation: apply order_fields without the custom-field check (a provider could
+		then set grand_total, customer or discount_amount)."""
+		shopper = self._website_user()
+		self._cart_as(shopper)
+		_provider["options"] = [
+			{"key": COURIER, "label": "x", "amount": COURIER_AMOUNT, "shipping_rule": self._ruled(RULE_AMOUNT)}
+		]
+		_provider["options"][0]["order_fields"] = {"discount_amount": 40}
+		with self.assertRaises(frappe.ValidationError):
+			self._place(shopper, shipping_option=COURIER, shipping_amount=COURIER_AMOUNT)
+		frappe.clear_messages()
+
+
+class TestShippingRuleOption(_QuotesCase):
+	def setUp(self):
+		super().setUp()
+		self._with_provider()
+
+	def test_a_rule_option_is_booked_by_erpnext(self):
+		"""Mutations: add Shop's own row as well as naming the rule (double charge); do not
+		set shipping_rule; shipping_label looks only for the word "Shipping"."""
+		shopper = self._website_user()
+		self._cart_as(shopper)
+		rule = self._ruled(RULE_AMOUNT)
+
+		with self.gateway_patch:
+			result = self._place(shopper, payment_method="gateway", shipping_option=RULED, shipping_amount=RULE_AMOUNT)
+
+		order = frappe.get_doc("Sales Order", result["sales_order"])
+		self.assertEqual(order.shipping_rule, rule)
+		self.assertEqual(
+			[row.tax_amount for row in order.taxes if row.charge_type == "Actual"], [RULE_AMOUNT]
+		)
+		self.assertEqual(order.grand_total, 2 * PRODUCT_RATE + RULE_AMOUNT)
+		self.assertEqual(
+			frappe.db.get_value("Payment Request", {"reference_name": order.name, "docstatus": 1}, "grand_total"),
+			2 * PRODUCT_RATE + RULE_AMOUNT,
+		)
+		self.assertNotEqual(orders.shipping_label(order), "Free")
+
+	def test_a_rule_that_books_another_amount_refuses_the_order(self):
+		"""Mutation: skip check_shipping_charged (the shopper pays 52, was shown 40)."""
+		shopper = self._website_user()
+		self._cart_as(shopper)
+		self._ruled(40)
+
+		with self.assertRaises(frappe.ValidationError):
+			self._place(shopper, shipping_option=RULED, shipping_amount=40)
+		frappe.clear_messages()
+
+
+class TestPickupSearch(_QuotesCase):
+	def setUp(self):
+		super().setUp()
+		self._with_provider()
+
+	def test_search_goes_to_the_options_provider_only(self):
+		"""Mutations: call a path the browser names; return the provider's rows unfiltered."""
+		rows = checkout.search_pickup_points(option=LOCKER, query="George")
+		self.assertEqual(rows, [{"code": "LK-1", "name": "Locker near George", "address": "1 Test Road"}])
+		self.assertEqual(checkout.search_pickup_points(option=COURIER, query="George"), [])
+		self.assertEqual(checkout.search_pickup_points(option=SEARCH_PATH, query="George"), [])
+		# Frappe's type validation refuses it before the body; the isinstance check is the
+		# second line for a caller that bypasses it.
+		with self.assertRaises((frappe.ValidationError, TypeError)):
+			checkout.search_pickup_points(option=["in", [LOCKER]], query="George")
+		with self.assertRaises(frappe.ValidationError):
+			checkout.search_pickup_points.__wrapped__(option=["in", [LOCKER]], query="George")
+		frappe.clear_messages()
+
+
+class ClaimingProvider(fulfillment_provider.FulfillmentProvider):
+	key = "test396"
+	label = "Test 396 courier"
+	sent: typing.ClassVar[list] = []
+
+	def claims_order(self, order) -> bool:
+		return order.get("shipping_rule") is not None and order.shipping_rule.startswith("Shop 396 rule")
+
+	def create_shipment(self, order, items):
+		ClaimingProvider.sent.append(order.name)
+		return {"status": "Accepted", "carrier": "Test 396", "tracking_number": "T396"}
+
+
+class TestFulfilmentClaim(_QuotesCase):
+	def setUp(self):
+		super().setUp()
+		self._with_provider({"test396": ["shop.tests.test_shipping_quotes.ClaimingProvider"]})
+		ClaimingProvider.sent = []
+
+	def test_the_quoting_courier_books_its_own_order(self):
+		"""Mutation: send() ignores claims_order (the order goes to the store default)."""
+		shopper = self._website_user()
+		self._cart_as(shopper)
+		self._ruled(RULE_AMOUNT)
+		order = self._place(shopper, shipping_option=RULED, shipping_amount=RULE_AMOUNT)["sales_order"]
+
+		name = fulfillment_service.send(order)
+
+		self.assertEqual(frappe.db.get_value("Shop Fulfillment", name, "provider"), "test396")
+		self.assertEqual(ClaimingProvider.sent, [order])
+		self.assertEqual(orders.shipment_summary(order).tracking_number, "T396")

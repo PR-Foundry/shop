@@ -14,7 +14,9 @@
   "items",
   "conversion_section",
   "coupon_code",
-  "sales_order"
+  "sales_order",
+  "shipping_option",
+  "shipping_pickup_point"
  ],
  "fields": [
   {
@@ -80,10 +82,26 @@
    "label": "Sales Order",
    "options": "Sales Order",
    "read_only": 1
+  },
+  {
+   "description": "The delivery option chosen at checkout (a shop_shipping_quotes key, PR-Foundry/framework#396).",
+   "fieldname": "shipping_option",
+   "fieldtype": "Data",
+   "label": "Shipping Option",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "description": "The pickup point (locker) chosen for that option, if it needs one.",
+   "fieldname": "shipping_pickup_point",
+   "fieldtype": "Data",
+   "label": "Shipping Pickup Point",
+   "no_copy": 1,
+   "read_only": 1
   }
  ],
  "links": [],
- "modified": "2026-07-29 00:00:00.000000",
+ "modified": "2026-12-02 00:00:00.000000",
  "modified_by": "Administrator",
  "module": "Shop",
  "name": "Shop Cart",

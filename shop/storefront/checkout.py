@@ -124,17 +124,148 @@ def last_shipping_address(customers: list[str]) -> dict | None:
 	return rows[0] if rows else None
 
 
+ADDRESS_INPUT_FIELDS = ("address_line1", "address_line2", "city", "state", "country", "pincode")
+
+
+def _address_input(address) -> dict:
+	"""The address fields a quote may read, as plain strings (never a filter list)."""
+	if not isinstance(address, dict):
+		return {}
+	return {
+		field: address[field].strip()[:140]
+		for field in ADDRESS_INPUT_FIELDS
+		if isinstance(address.get(field), str) and address[field].strip()
+	}
+
+
+def _plain(value, limit: int = 140) -> str | None:
+	return value.strip()[:limit] or None if isinstance(value, str) else None
+
+
+def _order_value(cart) -> float:
+	"""Products less the coupon: the basis the cart and the order decide delivery on."""
+	cart_module.refresh_rates(cart)
+	subtotal = sum(flt(row.rate) * flt(row.qty) for row in cart.items)
+	return subtotal - cart_module.applied_discount(cart, subtotal)[1]
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+@rate_limit(limit=60, seconds=60)
+def get_shipping_options(address: dict | None = None, phone: str | None = None, pickup_point: str | None = None) -> dict:
+	"""The delivery options for the shopper's cart and the address typed at checkout.
+
+	PR-Foundry fork patch (PR-Foundry/framework#396). Read-only: nothing is saved,
+	and ``place_order`` quotes again before it charges. ``providers`` is false on a
+	site with no ``shop_shipping_quotes`` hook, so the page shows no picker there.
+	"""
+	cart = cart_module.resolve_cart()
+	if not cart or not cart.items:
+		return {"providers": cart_module.has_shipping_providers(), "options": []}
+	order_value = _order_value(cart)
+	payload = cart_module.cart_payload(cart)
+	base_total = flt(payload["subtotal"]) + flt(payload["extra_total"]) - flt(payload["discount"])
+	options = []
+	for option in cart_module.shipping_options(
+		cart_module.cart_products(cart), order_value, _address_input(address), _plain(phone, 40), _plain(pickup_point)
+	):
+		public = cart_module.public_option(option)
+		if option["amount"] is not None:
+			public["formatted_amount"] = (
+				pricing.format_amount(option["amount"]) if option["amount"] else _("Free")
+			)
+			public["formatted_total"] = pricing.format_amount(base_total + option["amount"])
+		options.append(public)
+	return {"providers": cart_module.has_shipping_providers(), "options": options}
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+@rate_limit(limit=120, seconds=60)
+def search_pickup_points(option: str, query: str | None = None, lat: float | None = None, lng: float | None = None) -> list:
+	"""Pickup points (lockers) for an option that needs one, from its provider.
+
+	PR-Foundry fork patch (PR-Foundry/framework#396). The provider is found by the
+	option key in the ``shop_pickup_point_search`` dict hook, so the browser never
+	names a Python path. Each result is ``{"code", "name", "address"}``.
+	"""
+	if not isinstance(option, str):
+		frappe.throw(_("Choose a delivery option first."))
+	paths = frappe.get_hooks(cart_module.PICKUP_SEARCH_HOOK) or {}
+	path = paths.get(option)
+	if not path:
+		return []
+	path = path[-1] if isinstance(path, list) else path
+	results = frappe.get_attr(path)(query=_plain(query, 80), lat=lat, lng=lng) or []
+	return [
+		{"code": str(row.get("code")), "name": str(row.get("name") or ""), "address": str(row.get("address") or "")}
+		for row in results[:50]
+		if isinstance(row, dict) and row.get("code")
+	]
+
+
+SHIPPING_CHOICE_REQUIRED = "Choose a delivery option."
+SHIPPING_PRICE_CHANGED = "The delivery price changed from {0} to {1}. Please check it and place your order again."
+
+
+def resolve_shipping(cart, customer: dict, address: dict, shipping_option, pickup_point, shipping_amount) -> dict | None:
+	"""The chosen delivery, quoted again now; ``None`` means Shop's flat rate, as upstream.
+
+	PR-Foundry fork patch (PR-Foundry/framework#396). A provider option must have
+	been seen by the shopper at the price it now costs: ``shipping_amount`` is what
+	the page showed, and a different quote is refused rather than charged.
+	"""
+	option = _plain(shipping_option)
+	if not cart_module.has_shipping_providers():
+		# Upstream: no providers, the flat rate whatever the page sent.
+		return None
+	if not option:
+		if cart_module.shipping_decided_at_checkout():
+			frappe.throw(_(SHIPPING_CHOICE_REQUIRED), title=_("Delivery not chosen"))
+		return None
+	chosen = cart_module.chosen_shipping(
+		cart_module.cart_products(cart),
+		_order_value(cart),
+		option,
+		_address_input(address),
+		_plain(customer.get("phone"), 40),
+		_plain(pickup_point),
+	)
+	if option == cart_module.FLAT_OPTION:
+		return None
+	shown = flt(shipping_amount) if shipping_amount not in (None, "") and not isinstance(shipping_amount, bool) else None
+	precision = frappe.get_precision("Sales Taxes and Charges", "tax_amount") or 2
+	if shown is None or flt(shown, precision) != flt(chosen["amount"], precision):
+		frappe.throw(
+			_(SHIPPING_PRICE_CHANGED).format(
+				pricing.format_amount(shown or 0), pricing.format_amount(chosen["amount"])
+			),
+			title=_("Delivery price changed"),
+		)
+	return chosen
+
+
 @frappe.whitelist(allow_guest=True, methods=["POST"])
 # generous enough for shoppers sharing an office or campus network
 @rate_limit(limit=30, seconds=60)
-def place_order(customer: dict, address: dict, payment_method: str = "cod") -> dict:
+def place_order(
+	customer: dict,
+	address: dict,
+	payment_method: str = "cod",
+	shipping_option: str | None = None,
+	pickup_point: str | None = None,
+	shipping_amount: float | None = None,
+) -> dict:
 	cart = cart_module.resolve_cart()
 	validate_order(cart, customer, payment_method)
+	# Quoted before anything is written: a refused delivery leaves no Customer behind.
+	shipping = resolve_shipping(cart, customer, address, shipping_option, pickup_point, shipping_amount)
 	# Runs as the shopper (PR-Foundry/framework#388). Only the two ERPNext writes
 	# that check permissions no shopper holds elevate, each inside its own helper.
 	party = get_or_create_customer(customer)
 	shipping_address = create_address(party, customer, address)
-	sales_order = create_sales_order(cart, party, shipping_address)
+	sales_order = create_sales_order(cart, party, shipping_address, shipping=shipping)
+	if shipping:
+		cart.shipping_option = shipping["key"]
+		cart.shipping_pickup_point = _plain(pickup_point)
 	convert_cart(cart, sales_order)
 	confirmation_url = f"/order-confirmation/{sales_order.name}?token={cart.token}"
 	queue_confirmation_email(sales_order, customer["email"], confirmation_url)
@@ -358,7 +489,7 @@ def find_address(party: str, address: dict) -> str | None:
 	)
 
 
-def create_sales_order(cart, party: str, shipping_address):
+def create_sales_order(cart, party: str, shipping_address, shipping: dict | None = None):
 	settings = frappe.get_cached_doc("Shop Settings")
 	cart_module.refresh_rates(cart)
 	coupon, discount = cart_module.applied_discount(
@@ -395,7 +526,7 @@ def create_sales_order(cart, party: str, shipping_address):
 	apply_taxes(sales_order, settings)
 	# Shipping is decided on the products alone, as the cart decides it, so the
 	# extra lines (refundable deposits) go on after it (PR-Foundry/framework#388).
-	apply_shipping(sales_order, settings, discount)
+	apply_shipping(sales_order, settings, discount, shipping)
 	for line in cart_module.extra_lines(cart):
 		sales_order.append(
 			"items",
@@ -409,6 +540,8 @@ def create_sales_order(cart, party: str, shipping_address):
 	sales_order.flags.ignore_permissions = True
 	with elevated():
 		_insert_order(sales_order, coupon_applied=bool(discount))
+	if shipping:
+		check_shipping_charged(sales_order, shipping)
 	check_order_allowed(sales_order)
 	with elevated():
 		sales_order.submit()
@@ -512,9 +645,26 @@ def apply_taxes(sales_order, settings):
 		sales_order.append("taxes", tax)
 
 
-def apply_shipping(sales_order, settings, discount: float):
-	subtotal = sum(flt(row.qty) * flt(row.rate) for row in sales_order.items)
-	shipping = cart_module.shipping_charge(subtotal - flt(discount))
+def apply_shipping(sales_order, settings, discount: float, chosen: dict | None = None):
+	"""Book delivery on the order with ERPNext's own charge mechanisms; Shop adds no sums.
+
+	``chosen`` is a provider's quoted option (PR-Foundry/framework#396). With a
+	``shipping_rule`` the order names that ERPNext Shipping Rule and ERPNext's
+	``calculate_shipping_charges`` adds its row during validation; the provider's
+	``order_fields`` tell its rule what was quoted. Otherwise the option's amount is
+	an Actual charge on Shop's shipping account, as the flat rate is.
+	"""
+	if chosen:
+		if chosen.get("shipping_rule"):
+			sales_order.update(_provider_order_fields(chosen))
+			sales_order.shipping_rule = chosen["shipping_rule"]
+			return
+		if not settings.shipping_account:
+			frappe.throw(_("Delivery is not set up on this store."), title=_("Delivery unavailable"))
+		shipping = flt(chosen["amount"])
+	else:
+		subtotal = sum(flt(row.qty) * flt(row.rate) for row in sales_order.items)
+		shipping = cart_module.shipping_charge(subtotal - flt(discount))
 	if not shipping:
 		return
 	sales_order.append(
@@ -526,6 +676,59 @@ def apply_shipping(sales_order, settings, discount: float):
 			"tax_amount": shipping,
 		},
 	)
+
+
+def _provider_order_fields(chosen: dict) -> dict:
+	"""Only custom fields: a provider records its own facts, never the order's money or party."""
+	meta = frappe.get_meta("Sales Order")
+	fields = {}
+	for fieldname, value in chosen.get("order_fields", {}).items():
+		field = meta.get_field(fieldname)
+		if not field or not field.get("is_custom_field"):
+			cart_module._refuse_shipping(
+				f"{chosen['key']} asked to set {fieldname!r}, which is not a custom field of Sales Order", []
+			)
+		fields[fieldname] = value
+	return fields
+
+
+SHIPPING_NOT_CHARGED = "Shop shipping charge mismatch"
+
+
+def shipping_charged(sales_order) -> float:
+	"""The delivery charge on an order: Shop's own row, or its Shipping Rule's rows."""
+	settings = frappe.get_cached_doc("Shop Settings")
+	rule_account = (
+		frappe.db.get_value("Shipping Rule", sales_order.shipping_rule, "account") if sales_order.get("shipping_rule") else None
+	)
+	return sum(
+		flt(row.tax_amount)
+		for row in sales_order.taxes
+		if row.charge_type == "Actual"
+		and (
+			(rule_account and row.account_head == rule_account)
+			or (row.account_head == settings.shipping_account and (row.description or "").strip() == _("Shipping"))
+		)
+	)
+
+
+def check_shipping_charged(sales_order, chosen: dict) -> None:
+	"""Refuse an order whose booked delivery is not the quote the shopper accepted.
+
+	The quote and the order's charge come from one provider, but through two paths (the
+	hook and its Shipping Rule). If they ever part, the shopper would pay a figure they
+	were never shown, so the order is not placed and the operator is told why.
+	"""
+	precision = sales_order.precision("total_taxes_and_charges") or 2
+	booked = flt(shipping_charged(sales_order), precision)
+	quoted = flt(chosen["amount"], precision)
+	if booked == quoted:
+		return
+	frappe.log_error(
+		title=SHIPPING_NOT_CHARGED,
+		message=f"Option {chosen['key']} quoted {quoted}, the draft order booked {booked}.",
+	)
+	frappe.throw(_("Delivery could not be priced. Please try again later."), title=_("Delivery unavailable"))
 
 
 def convert_cart(cart, sales_order):

@@ -289,6 +289,7 @@
 					pincode: data.get("pincode"),
 				},
 				payment_method: data.get("payment_method") || "cod",
+				...shippingChoice(),
 			});
 			window.location.href = result.payment_url || result.confirmation_url;
 		} catch (error) {
@@ -464,6 +465,210 @@
 		}
 	}
 
+	// Delivery options from shop_shipping_quotes providers (PR-Foundry/framework#396).
+	// Nothing renders on a store with no provider: the flat rate stays as it was.
+	const shipping = { options: [], chosen: null, pickupPoint: null, pickupName: "", timer: null };
+
+	function shippingChoice() {
+		const option = shipping.options.find((o) => o.key === shipping.chosen);
+		if (!option) return {};
+		return {
+			shipping_option: option.key,
+			pickup_point: option.needs_pickup_point ? shipping.pickupPoint : undefined,
+			shipping_amount: option.amount,
+		};
+	}
+
+	function checkoutField(name) {
+		const input = document.querySelector(`[data-shop="checkout-form"] [name="${name}"]`);
+		return input ? input.value.trim() : "";
+	}
+
+	function summaryValue(label) {
+		// The summary rows are a label paragraph followed by its figure, in every theme.
+		const rows = document.querySelectorAll("p");
+		for (const row of rows) {
+			if (row.textContent.trim().toLowerCase() === label && row.nextElementSibling) {
+				return row.nextElementSibling;
+			}
+		}
+		return null;
+	}
+
+	function shippingSection(form) {
+		let section = form.querySelector('[data-shop="shipping-options"]');
+		if (section) return section;
+		section = document.createElement("fieldset");
+		section.dataset.shop = "shipping-options";
+		section.className = "shop-shipping";
+		section.hidden = true;
+		const payment = form.querySelector('input[name="payment_method"]');
+		const anchor = payment ? payment.closest("fieldset, div") : form.querySelector('[type="submit"]');
+		if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(section, anchor);
+		else form.appendChild(section);
+		return section;
+	}
+
+	function scheduleQuote() {
+		clearTimeout(shipping.timer);
+		shipping.timer = setTimeout(loadShippingOptions, 400);
+	}
+
+	async function loadShippingOptions() {
+		const form = document.querySelector('[data-shop="checkout-form"]');
+		if (!form) return;
+		const address = {};
+		["address_line1", "address_line2", "city", "state", "country", "pincode"].forEach((field) => {
+			address[field] = checkoutField(field);
+		});
+		let result;
+		try {
+			result = await call("shop.storefront.checkout.get_shipping_options", {
+				address,
+				phone: checkoutField("phone"),
+				pickup_point: shipping.pickupPoint,
+			});
+		} catch (error) {
+			showError(error.message);
+			return;
+		}
+		if (!result.providers) return;
+		shipping.options = result.options || [];
+		if (!shipping.options.some((o) => o.key === shipping.chosen && o.amount != null)) {
+			const first = shipping.options.find((o) => o.amount != null);
+			shipping.chosen = first ? first.key : null;
+		}
+		renderShipping(shippingSection(form));
+	}
+
+	function renderShipping(section) {
+		section.hidden = false;
+		const rows = shipping.options
+			.map((option) => {
+				const available = option.amount != null;
+				const price = available ? option.formatted_amount : "";
+				const note = option.message ? `<span class="shop-shipping-note">${esc(option.message)}</span>` : "";
+				return `<label class="shop-shipping-option" data-available="${available}">
+					<input type="radio" name="shipping_option" value="${esc(option.key)}"
+						${option.key === shipping.chosen ? "checked" : ""} ${available || option.needs_pickup_point ? "" : "disabled"}>
+					<span class="shop-shipping-label">${esc(option.label)}${note}</span>
+					<span class="shop-shipping-price">${esc(price)}</span>
+				</label>`;
+			})
+			.join("");
+		const chosen = shipping.options.find((o) => o.key === shipping.chosen);
+		const picker =
+			chosen && chosen.needs_pickup_point
+				? `<div class="shop-pickup">
+					<label class="shop-pickup-label" for="shop-pickup-search">${esc(chosen.pickup_point_label || "Pickup point")}</label>
+					<input id="shop-pickup-search" type="search" data-shop="pickup-search" autocomplete="off"
+						placeholder="Suburb, town or postal code" value="${esc(shipping.pickupName)}">
+					<ul class="shop-pickup-results" data-shop="pickup-results"></ul>
+				</div>`
+				: "";
+		section.innerHTML = `<legend>Delivery</legend>${
+			shipping.options.length ? rows : '<p class="shop-shipping-note">Enter your address to see delivery options.</p>'
+		}${picker}`;
+		section.querySelectorAll('input[name="shipping_option"]').forEach((radio) =>
+			radio.addEventListener("change", () => {
+				shipping.chosen = radio.value;
+				renderShipping(section);
+			})
+		);
+		const search = section.querySelector('[data-shop="pickup-search"]');
+		if (search) search.addEventListener("input", () => searchPickupPoints(search.value));
+		syncShippingSummary();
+	}
+
+	async function searchPickupPoints(query) {
+		clearTimeout(shipping.searchTimer);
+		shipping.searchTimer = setTimeout(async () => {
+			const list = document.querySelector('[data-shop="pickup-results"]');
+			if (!list || query.trim().length < 2) return;
+			let points = [];
+			try {
+				points = await call("shop.storefront.checkout.search_pickup_points", {
+					option: shipping.chosen,
+					query,
+				});
+			} catch (error) {
+				showError(error.message);
+				return;
+			}
+			list.innerHTML = points
+				.map(
+					(point) => `<li><button type="button" data-code="${esc(point.code)}" data-name="${esc(point.name)}">
+						<span class="shop-pickup-name">${esc(point.name)}</span>
+						<span class="shop-shipping-note">${esc(point.address)}</span>
+					</button></li>`
+				)
+				.join("");
+			list.querySelectorAll("button").forEach((button) =>
+				button.addEventListener("click", () => {
+					shipping.pickupPoint = button.dataset.code;
+					shipping.pickupName = button.dataset.name;
+					loadShippingOptions();
+				})
+			);
+		}, 300);
+	}
+
+	function syncShippingSummary() {
+		const option = shipping.options.find((o) => o.key === shipping.chosen);
+		const submit = document.querySelector('[data-shop="checkout-form"] [type="submit"]');
+		const ready = !!option && option.amount != null && (!option.needs_pickup_point || !!shipping.pickupPoint);
+		if (submit) submit.disabled = !ready;
+		if (!option || option.amount == null) return;
+		const shippingCell = summaryValue("shipping");
+		const totalCell = summaryValue("total");
+		if (shippingCell) shippingCell.textContent = option.formatted_amount;
+		if (totalCell) totalCell.textContent = option.formatted_total;
+	}
+
+	// Theme-neutral: inherits the page's font and colour, so both themes keep their look
+	// without a re-generated page (the picker is added by script, not by the theme).
+	const SHIPPING_CSS = `
+		.shop-shipping { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; width: 100%; }
+		.shop-shipping legend { font-weight: 600; font-size: 15px; padding: 0 0 8px; }
+		.shop-shipping-option { display: flex; align-items: flex-start; gap: 12px; padding: 12px 0;
+			border-bottom: 1px solid color-mix(in srgb, currentColor 14%, transparent); cursor: pointer; }
+		.shop-shipping-option[data-available="false"] { cursor: default; }
+		.shop-shipping-option input { flex-shrink: 0; margin-top: 3px; }
+		.shop-shipping-label { flex: 1; display: flex; flex-direction: column; gap: 2px; font-size: 15px; line-height: 20px; }
+		.shop-shipping-price { flex-shrink: 0; min-width: 72px; text-align: right; font-variant-numeric: tabular-nums; font-size: 15px; }
+		.shop-shipping-note { font-size: 13px; line-height: 18px; opacity: 0.72; }
+		.shop-pickup { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; }
+		.shop-pickup-label { font-size: 14px; font-weight: 500; }
+		.shop-pickup input { font: inherit; padding: 10px 12px; border: 1px solid color-mix(in srgb, currentColor 24%, transparent);
+			border-radius: 6px; background: transparent; color: inherit; }
+		.shop-pickup-results { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+		.shop-pickup-results button { all: unset; box-sizing: border-box; width: 100%; cursor: pointer; padding: 10px 2px;
+			display: flex; flex-direction: column; gap: 2px; border-bottom: 1px solid color-mix(in srgb, currentColor 10%, transparent); }
+		.shop-pickup-results button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+		.shop-pickup-name { font-size: 15px; }
+	`;
+
+	function injectShippingStyles() {
+		if (document.getElementById("shop-shipping-css")) return;
+		const style = document.createElement("style");
+		style.id = "shop-shipping-css";
+		style.textContent = SHIPPING_CSS;
+		document.head.appendChild(style);
+	}
+
+	function initShipping() {
+		const form = document.querySelector('[data-shop="checkout-form"]');
+		if (!form) return;
+		injectShippingStyles();
+		["address_line1", "city", "state", "country", "pincode", "phone"].forEach((name) => {
+			const input = form.querySelector(`[name="${name}"]`);
+			if (input) input.addEventListener("change", scheduleQuote);
+		});
+		const picker = document.querySelector('[data-shop="address-picker"]');
+		if (picker) picker.addEventListener("change", scheduleQuote);
+		loadShippingOptions();
+	}
+
 	function initFilters() {
 		const toggle = document.querySelector('[data-shop="filter-toggle"]');
 		const panel = document.querySelector('[data-shop="filter-panel"]');
@@ -497,6 +702,7 @@
 		syncPaymentUI();
 		initBuyBar();
 		initFilters();
+		initShipping();
 		document
 			.querySelectorAll('[data-shop="checkout-form"] input[name="payment_method"]')
 			.forEach((radio) => radio.addEventListener("change", syncPaymentUI));

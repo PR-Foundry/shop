@@ -36,6 +36,14 @@ class FulfillmentProvider:
 	def cancel(self, fulfillment) -> dict:
 		raise NotImplementedError
 
+	def claims_order(self, order) -> bool:
+		"""Whether this order must go to this provider, whatever the store default is.
+
+		PR-Foundry fork patch (PR-Foundry/framework#396): a courier that quoted the
+		order at checkout (its Shipping Rule is on the order) books it too.
+		"""
+		return False
+
 
 def registry() -> dict:
 	"""Every provider available on this site, keyed by its slug.
@@ -65,3 +73,11 @@ def available() -> list[dict]:
 			}
 		)
 	return entries
+
+
+def provider_claiming(order) -> str | None:
+	"""The one provider that claims this order, if any (PR-Foundry/framework#396)."""
+	for key in sorted(registry()):
+		if get_provider(key).claims_order(order):
+			return key
+	return None

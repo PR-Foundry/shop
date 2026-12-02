@@ -73,3 +73,75 @@ still see the real person, Shop sets:
 
 A rule that asks "is this person staff?" must check the flag before the session user.
 returnables' `_is_staff_session` does.
+
+## `shop_shipping_quotes`: delivery options and their prices
+
+PR-Foundry fork addition (PR-Foundry/framework#396). Upstream Shop charges only its flat
+rate (`flat_shipping_rate`, free above `free_shipping_above`). A courier app quotes its
+own options through this hook, and the shopper chooses one at checkout.
+
+Register a function in your app's `hooks.py`:
+
+```python
+shop_shipping_quotes = ["my_app.shop_shipping.quotes"]
+# Optional, for an option that needs a pickup point (a parcel locker): the search, keyed
+# by the option key. The browser names the option, never a Python path.
+shop_pickup_point_search = {"my_app:locker": "my_app.shop_shipping.search_pickup_points"}
+```
+
+Shop calls the quote function with keyword arguments:
+
+| Argument | Value |
+|---|---|
+| `products` | the cart's product lines, `[{"item_code": str, "qty": float, "rate": float}, ...]` (a copy) |
+| `order_value` | the products less the coupon: the figure Shop's own free-shipping test uses |
+| `company`, `currency`, `price_list` | from Shop Settings |
+| `address` | the address typed at checkout (`address_line1`, `address_line2`, `city`, `state`, `country`, `pincode`, all optional strings), or `None` |
+| `phone` | the shopper's phone as typed, or `None` |
+| `pickup_point` | the pickup point the shopper chose, or `None` |
+
+It returns a list of options, or an empty list:
+
+| Key | Meaning |
+|---|---|
+| `key` | unique and stable, namespaced by your app (`"courier_guy:door"`) |
+| `label` | what the shopper reads |
+| `amount` | the charge in the order currency, or `None` when this cart or address cannot use it; never `0` for "unavailable" (that reads as free) |
+| `message` | why it is unavailable, or a note on the price |
+| `needs_pickup_point`, `pickup_point_label` | the shopper must pick a point through `shop_pickup_point_search` before ordering |
+| `shipping_rule` | optional: an ERPNext Shipping Rule (Selling) whose `apply` books this charge |
+| `order_fields` | optional: values for **custom fields** of Sales Order, set before it is validated |
+
+A malformed option, a duplicate key, a negative amount or a provider that raises
+refuses the quote with a plain `ValidationError`; the Error Log ("Shop shipping quote
+refused") names the hook and the cart's products. `shipping_rule` and `order_fields`
+never reach the browser.
+
+What Shop does with the options:
+
+- **Checkout** (`get_shipping_options`, called from the address step) lists them,
+  with Shop's flat rate as `shop:flat` when it is configured. On a site with no
+  provider, the page shows no picker and nothing changes.
+- **Placing the order** (`place_order(..., shipping_option, pickup_point,
+  shipping_amount)`) quotes again. An option that is gone, unpriced, missing its
+  pickup point, or whose price is not the `shipping_amount` the page showed, is
+  refused before anything is written.
+- **On the Sales Order** Shop adds no money arithmetic. With `shipping_rule`, the
+  order names that rule and ERPNext's own `calculate_shipping_charges` adds the row
+  (your rule's `apply` must charge exactly the quoted amount; your `order_fields`
+  tell it what was quoted). Without one, the amount is an Actual charge on
+  `Shop Settings.shipping_account`, as the flat rate is. After the draft is inserted
+  Shop checks the booked charge equals the quote and refuses the order if not
+  (Error Log "Shop shipping charge mismatch"). The Payment Request is made from the
+  order, so it carries the same charge.
+- **The cart** shows the flat rate, as upstream. If a provider is installed and no
+  flat rate is set, it shows "Calculated at checkout" and a choice is required: an
+  unset flat rate no longer means free delivery once a courier prices it.
+- The choice is recorded on the Shop Cart (`shipping_option`, `shipping_pickup_point`).
+
+A provider that also books the delivery registers a `shop_fulfillment_providers` entry
+whose class answers `claims_order(order)` with `True` for its own orders; Shop's
+fulfilment then sends those orders to it whatever the store default is.
+
+The function runs on every quote, as the shopper (often Guest), with no elevation.
+Read only; write nothing.
