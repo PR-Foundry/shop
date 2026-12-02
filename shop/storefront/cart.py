@@ -2,6 +2,7 @@ import frappe
 from frappe import _
 from frappe.rate_limiter import rate_limit
 from frappe.utils import add_days, flt, nowdate
+from frappe.utils.caching import request_cache
 
 from shop.storefront import pricing
 
@@ -324,24 +325,38 @@ SERVES_FAILED = "Shop shipping provider failed to answer serves"
 def serving_providers(company: str | None = None) -> list[str]:
 	"""The ``shop_shipping_quotes`` providers that serve this company (Shop's by default).
 
-	PR-Foundry fork patch (PR-Foundry/framework#396, round 4). A provider function may
-	carry a ``serves(company) -> bool`` attribute; one without it serves every company,
+	PR-Foundry fork patch (PR-Foundry/framework#396, rounds 4 and 5). A provider function
+	may carry a ``serves(company) -> bool`` attribute; one without it serves every company,
 	as before. A provider that does not serve the company is treated as absent, so a
 	company that does not use it gets upstream Shop: the flat rate, free when unset.
-	A ``serves`` that raises is logged and counted as serving: the shop then fails closed
-	(a refused quote) rather than giving delivery away.
+
+	A provider that will not import, or whose ``serves`` raises, is counted as serving and
+	logged once an hour: the cart still renders, and checkout fails closed (the quote is
+	refused) rather than giving delivery away. Asked once per request.
 	"""
-	company = company or frappe.get_cached_doc("Shop Settings").company
+	return list(_serving_providers(company or frappe.get_cached_doc("Shop Settings").company))
+
+
+@request_cache
+def _serving_providers(company: str) -> tuple[str, ...]:
 	serving = []
 	for path in frappe.get_hooks(SHIPPING_QUOTES_HOOK):
-		serves = getattr(frappe.get_attr(path), "serves", None)
 		try:
+			serves = getattr(frappe.get_attr(path), "serves", None)
 			if serves is None or serves(company):
 				serving.append(path)
 		except Exception:
-			frappe.log_error(title=SERVES_FAILED, message=f"{path} for {company}\n\n{frappe.get_traceback()}")
+			_report_serves_failure(path, company)
 			serving.append(path)
-	return serving
+	return tuple(serving)
+
+
+def _report_serves_failure(path: str, company: str) -> None:
+	key = f"shop:serves_failed:{path}"
+	if frappe.cache.get_value(key):
+		return
+	frappe.cache.set_value(key, 1, expires_in_sec=_REPORT_EVERY_SECONDS)
+	frappe.log_error(title=SERVES_FAILED, message=f"{path} for {company}\n\n{frappe.get_traceback()}")
 
 
 def has_shipping_providers() -> bool:

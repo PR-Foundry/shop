@@ -105,9 +105,11 @@ Shop asks `serves(Shop Settings.company)` before anything else. A provider that 
 serve the company is treated as **absent**: it is not asked to quote, it does not count
 as "a provider prices delivery", and so a company that does not use it behaves exactly
 like upstream Shop with no provider (the flat rate, free when unset, no picker and no
-Error Log). A provider without `serves` serves every company, as before. A `serves` that
-raises is logged ("Shop shipping provider failed to answer serves") and counted as
-serving, so the shop fails closed rather than giving delivery away.
+Error Log). A provider without `serves` serves every company, as before. A provider that
+will not import, or whose `serves` raises, is counted as serving and logged once an hour
+("Shop shipping provider failed to answer serves"): the cart still renders, and checkout
+fails closed (the quote is refused) rather than giving delivery away. Shop asks once per
+request, so `serves` may read the database.
 
 The pickup-point search function is passed `company=` (Shop's company) when it declares
 that parameter, so it can return nothing where its provider does not serve. A search
