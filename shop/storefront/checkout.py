@@ -160,7 +160,7 @@ def get_shipping_options(address: dict | None = None, phone: str | None = None, 
 	"""
 	cart = cart_module.resolve_cart()
 	if not cart or not cart.items:
-		return {"providers": cart_module.has_shipping_providers(), "options": []}
+		return {"providers": cart_module.has_shipping_providers(), "options": [], "unavailable": ""}
 	order_value = _order_value(cart)
 	payload = cart_module.cart_payload(cart)
 	base_total = flt(payload["subtotal"]) + flt(payload["extra_total"]) - flt(payload["discount"])
@@ -175,7 +175,11 @@ def get_shipping_options(address: dict | None = None, phone: str | None = None, 
 			)
 			public["formatted_total"] = pricing.format_amount(base_total + option["amount"])
 		options.append(public)
-	return {"providers": cart_module.has_shipping_providers(), "options": options}
+	unavailable = ""
+	if not options and cart_module.shipping_decided_at_checkout():
+		cart_module.report_no_delivery()
+		unavailable = _(NO_DELIVERY)
+	return {"providers": cart_module.has_shipping_providers(), "options": options, "unavailable": unavailable}
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
@@ -203,6 +207,7 @@ def search_pickup_points(option: str, query: str | None = None, lat: float | Non
 
 
 SHIPPING_CHOICE_REQUIRED = "Choose a delivery option."
+NO_DELIVERY = "We can't deliver to this address online right now. Please contact the shop."
 SHIPPING_PRICE_CHANGED = "The delivery price changed from {0} to {1}. Please check it and place your order again."
 
 
@@ -217,30 +222,39 @@ def resolve_shipping(cart, customer: dict, address: dict, shipping_option, picku
 	if not cart_module.has_shipping_providers():
 		# Upstream: no providers, the flat rate whatever the page sent.
 		return None
+	products, order_value = cart_module.cart_products(cart), _order_value(cart)
+	phone, typed = _plain(customer.get("phone"), 40), _address_input(address)
 	if not option:
 		if cart_module.shipping_decided_at_checkout():
+			if not cart_module.shipping_options(products, order_value, typed, phone, _plain(pickup_point)):
+				# Nothing to choose: say so plainly; the operator is told (review I3).
+				cart_module.report_no_delivery()
+				frappe.throw(_(NO_DELIVERY), title=_("Delivery unavailable"))
 			frappe.throw(_(SHIPPING_CHOICE_REQUIRED), title=_("Delivery not chosen"))
 		return None
-	chosen = cart_module.chosen_shipping(
-		cart_module.cart_products(cart),
-		_order_value(cart),
-		option,
-		_address_input(address),
-		_plain(customer.get("phone"), 40),
-		_plain(pickup_point),
-	)
-	if option == cart_module.FLAT_OPTION:
-		return None
+	chosen = cart_module.chosen_shipping(products, order_value, option, typed, phone, _plain(pickup_point))
 	shown = flt(shipping_amount) if shipping_amount not in (None, "") and not isinstance(shipping_amount, bool) else None
-	precision = frappe.get_precision("Sales Taxes and Charges", "tax_amount") or 2
-	if shown is None or flt(shown, precision) != flt(chosen["amount"], precision):
-		frappe.throw(
-			_(SHIPPING_PRICE_CHANGED).format(
-				pricing.format_amount(shown or 0), pricing.format_amount(chosen["amount"])
-			),
-			title=_("Delivery price changed"),
-		)
+	if option == cart_module.FLAT_OPTION:
+		# The flat rate is Shop's own row; it is checked against what the page showed when
+		# the page sent a figure (review M9), and booked by apply_shipping as upstream.
+		if shown is not None and not _same_money(shown, chosen["amount"]):
+			_refuse_changed_price(shown, chosen["amount"])
+		return None
+	if shown is None or not _same_money(shown, chosen["amount"]):
+		_refuse_changed_price(shown, chosen["amount"])
 	return chosen
+
+
+def _same_money(a: float, b: float) -> bool:
+	precision = frappe.get_precision("Sales Taxes and Charges", "tax_amount") or 2
+	return flt(a, precision) == flt(b, precision)
+
+
+def _refuse_changed_price(shown, amount) -> None:
+	frappe.throw(
+		_(SHIPPING_PRICE_CHANGED).format(pricing.format_amount(shown or 0), pricing.format_amount(amount)),
+		title=_("Delivery price changed"),
+	)
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
@@ -471,6 +485,12 @@ def create_address(party: str, customer: dict, address: dict):
 
 
 def find_address(party: str, address: dict) -> str | None:
+	"""An existing Address of this party with the same line, city, postal code and country.
+
+	The country is part of the match (PR-Foundry/framework#396, review M6): delivery is
+	quoted on the address as typed, and a door delivery must not land on an older foreign
+	Address that shares a street, city and postal code.
+	"""
 	links = frappe.get_all(
 		"Dynamic Link",
 		filters={"parenttype": "Address", "link_doctype": "Customer", "link_name": party},
@@ -485,6 +505,7 @@ def find_address(party: str, address: dict) -> str | None:
 			"address_line1": address.get("address_line1"),
 			"city": address.get("city"),
 			"pincode": address.get("pincode"),
+			"country": address.get("country") or frappe.db.get_default("country"),
 		},
 	)
 
@@ -545,6 +566,10 @@ def create_sales_order(cart, party: str, shipping_address, shipping: dict | None
 	check_order_allowed(sales_order)
 	with elevated():
 		sales_order.submit()
+	if shipping:
+		# Submit validates again (the rule re-applies, other apps' hooks run): the charge
+		# the Payment Request is made from must still be the quote (review M4).
+		check_shipping_charged(sales_order, shipping)
 	if discount:
 		from shop.storefront import coupons
 
@@ -697,17 +722,20 @@ SHIPPING_NOT_CHARGED = "Shop shipping charge mismatch"
 
 def shipping_charged(sales_order) -> float:
 	"""The delivery charge on an order: Shop's own row, or its Shipping Rule's rows."""
-	settings = frappe.get_cached_doc("Shop Settings")
 	rule_account = (
 		frappe.db.get_value("Shipping Rule", sales_order.shipping_rule, "account") if sales_order.get("shipping_rule") else None
 	)
+	# Shop's own row is found by its description in any case or language, as upstream's
+	# label did, so past orders keep their figure after the shipping account changes or
+	# when the page renders in another language (review M8).
+	labels = {"shipping", _("Shipping").strip().lower()}
 	return sum(
 		flt(row.tax_amount)
 		for row in sales_order.taxes
 		if row.charge_type == "Actual"
 		and (
 			(rule_account and row.account_head == rule_account)
-			or (row.account_head == settings.shipping_account and (row.description or "").strip() == _("Shipping"))
+			or (row.description or "").strip().lower() in labels
 		)
 	)
 

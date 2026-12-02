@@ -78,6 +78,12 @@ def available() -> list[dict]:
 def provider_claiming(order) -> str | None:
 	"""The one provider that claims this order, if any (PR-Foundry/framework#396)."""
 	for key in sorted(registry()):
-		if get_provider(key).claims_order(order):
-			return key
+		# Providers are duck-typed by contract: one without claims_order, or one that fails,
+		# must not stop every other order from being sent (review M5).
+		try:
+			claims = getattr(get_provider(key), "claims_order", None)
+			if claims and claims(order):
+				return key
+		except Exception:
+			frappe.log_error(title="Shop fulfilment provider failed to answer claims_order", message=key)
 	return None

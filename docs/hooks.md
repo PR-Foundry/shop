@@ -97,7 +97,7 @@ Shop calls the quote function with keyword arguments:
 | `order_value` | the products less the coupon: the figure Shop's own free-shipping test uses |
 | `company`, `currency`, `price_list` | from Shop Settings |
 | `address` | the address typed at checkout (`address_line1`, `address_line2`, `city`, `state`, `country`, `pincode`, all optional strings), or `None` |
-| `phone` | the shopper's phone as typed, or `None` |
+| `phone` | the shopper's phone **as typed** (`082 123 4567`, `+27 82…`), or `None`: normalise it yourself |
 | `pickup_point` | the pickup point the shopper chose, or `None` |
 
 It returns a list of options, or an empty list:
@@ -121,18 +121,23 @@ What Shop does with the options:
 
 - **Checkout** (`get_shipping_options`, called from the address step) lists them,
   with Shop's flat rate as `shop:flat` when it is configured. On a site with no
-  provider, the page shows no picker and nothing changes.
+  provider, the page shows no picker and nothing changes. When a choice is required
+  and no option comes back at all, the response carries `unavailable` (a plain
+  sentence for the shopper) and Shop writes one Error Log ("Shop: no delivery option
+  available") per set of providers per hour, never one per request.
 - **Placing the order** (`place_order(..., shipping_option, pickup_point,
   shipping_amount)`) quotes again. An option that is gone, unpriced, missing its
   pickup point, or whose price is not the `shipping_amount` the page showed, is
-  refused before anything is written.
+  refused before anything is written. `shop:flat` is held to the same comparison when
+  the page sends a figure.
 - **On the Sales Order** Shop adds no money arithmetic. With `shipping_rule`, the
   order names that rule and ERPNext's own `calculate_shipping_charges` adds the row
   (your rule's `apply` must charge exactly the quoted amount; your `order_fields`
   tell it what was quoted). Without one, the amount is an Actual charge on
-  `Shop Settings.shipping_account`, as the flat rate is. After the draft is inserted
-  Shop checks the booked charge equals the quote and refuses the order if not
-  (Error Log "Shop shipping charge mismatch"). The Payment Request is made from the
+  `Shop Settings.shipping_account`, as the flat rate is. After the draft is inserted,
+  and again after it is submitted (submit validates again), Shop checks the booked
+  charge equals the quote and refuses the order if not (Error Log "Shop shipping
+  charge mismatch"). An `order_fields` key that is not a custom field refuses the quote. The Payment Request is made from the
   order, so it carries the same charge.
 - **The cart** shows the flat rate, as upstream. If a provider is installed and no
   flat rate is set, it shows "Calculated at checkout" and a choice is required: an
@@ -141,7 +146,13 @@ What Shop does with the options:
 
 A provider that also books the delivery registers a `shop_fulfillment_providers` entry
 whose class answers `claims_order(order)` with `True` for its own orders; Shop's
-fulfilment then sends those orders to it whatever the store default is.
+fulfilment then sends those orders to it whatever the store default is. The method is
+optional: a provider without it, or one that raises, is passed over (and logged), so it
+cannot stop other orders from being sent.
+
+The checkout page builds every element from data with `textContent` and properties,
+never from an HTML string: a label, message or pickup-point name is shown as text
+whatever characters it holds.
 
 The function runs on every quote, as the shopper (often Guest), with no elevation.
 Read only; write nothing.

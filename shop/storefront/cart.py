@@ -458,6 +458,34 @@ def _refuse_shipping(what: str, products: list[dict], traceback: str = ""):
 	frappe.throw(_("Delivery could not be priced. Please try again later."), title=_("Delivery unavailable"))
 
 
+NO_DELIVERY_TITLE = "Shop: no delivery option available"
+_REPORT_EVERY_SECONDS = 3600
+
+
+def report_no_delivery() -> None:
+	"""Tell the operator, once an hour per set of providers, that checkout offers nothing.
+
+	PR-Foundry/framework#396 (review I3): with a provider and no flat rate, a provider that
+	offers nothing (switched off, misconfigured) stops every order. Failing closed is right,
+	free delivery would be wrong, but it must be visible. Guests reach this up to 60 times
+	a minute, so it is one Error Log per cause, never one per request.
+	"""
+	providers = sorted(frappe.get_hooks(SHIPPING_QUOTES_HOOK))
+	key = "shop:no_delivery:" + ",".join(providers)
+	if frappe.cache.get_value(key):
+		return
+	frappe.cache.set_value(key, 1, expires_in_sec=_REPORT_EVERY_SECONDS)
+	frappe.log_error(
+		title=NO_DELIVERY_TITLE,
+		message=(
+			"Checkout offered no delivery option: no flat rate is set (Shop Settings) and no "
+			f"shop_shipping_quotes provider returned one. Providers: {', '.join(providers)}. "
+			"Check each provider's settings (for Courier Guy: Courier Guy Settings enabled, "
+			"API key, origin locker), or set a flat rate."
+		),
+	)
+
+
 def cart_products(cart) -> list[dict]:
 	"""The cart's product lines in the shape every Shop hook receives."""
 	return [{"item_code": row.item_code, "qty": flt(row.qty), "rate": flt(row.rate)} for row in cart.items]

@@ -63,6 +63,31 @@ class _QuotesCase(CheckoutIdentityTestCase):
 		self.gateway_patch = patch(
 			"shop.overrides.payment_request.ShopPaymentRequest.get_payment_url", return_value="/pay/396"
 		)
+		# Error Log lives in SQLite: the savepoint rollback never removes the ones the
+		# refusals write, so each test drops its own (STANDARD 5.5, review M1).
+		self.log_started = frappe.utils.now()
+		self.addCleanup(self._drop_error_logs)
+		frappe.cache.delete_keys("shop:no_delivery:")
+		self.addCleanup(frappe.cache.delete_keys, "shop:no_delivery:")
+
+	LOG_TITLES = (
+		cart_module.SHIPPING_QUOTE_REFUSED,
+		checkout.SHIPPING_NOT_CHARGED,
+		cart_module.NO_DELIVERY_TITLE,
+		"Shop fulfilment provider failed to answer claims_order",
+	)
+
+	def _logs(self, title: str) -> list:
+		return frappe.get_all(
+			"Error Log",
+			filters={"method": title, "creation": (">=", self.log_started)},
+			fields=["name", "error"],
+		)
+
+	def _drop_error_logs(self):
+		for title in self.LOG_TITLES:
+			for row in self._logs(title):
+				frappe.delete_doc("Error Log", row.name, force=True, ignore_permissions=True)
 
 	def _with_provider(self, fulfillment: dict | None = None, quotes: bool = True):
 		"""Only this test's provider: a site's own (za_courier_guy on dev) is hidden."""
@@ -284,17 +309,96 @@ class TestQuotes(_QuotesCase):
 		frappe.clear_messages()
 
 	def test_a_provider_may_set_only_custom_fields(self):
-		"""Mutation: apply order_fields without the custom-field check (a provider could
-		then set grand_total, customer or discount_amount)."""
+		"""Review I4. Mutation: apply order_fields without the custom-field check (a provider
+		could then set grand_total, customer or discount_amount). The quote equals what the
+		rule books, so the custom-field refusal is the only thing that can stop the order."""
+		custom = [
+			row.fieldname
+			for row in frappe.get_all(
+				"Custom Field",
+				filters={"dt": "Sales Order", "fieldtype": ["in", ["Data", "Small Text", "Text"]]},
+				fields=["fieldname", "options"],
+			)
+			if not row.options  # plain text: no Phone / Email validation
+		][:1]
 		shopper = self._website_user()
 		self._cart_as(shopper)
+		rule = self._ruled(RULE_AMOUNT)
+
 		_provider["options"] = [
-			{"key": COURIER, "label": "x", "amount": COURIER_AMOUNT, "shipping_rule": self._ruled(RULE_AMOUNT)}
+			{
+				"key": RULED,
+				"label": "Ruled courier",
+				"amount": RULE_AMOUNT,
+				"shipping_rule": rule,
+				# A standard field that changes no money: without the check the order is
+				# simply placed, so the test fails on its assertion, not on a side effect.
+				"order_fields": {"po_no": "set by the provider"},
+			}
 		]
-		_provider["options"][0]["order_fields"] = {"discount_amount": 40}
 		with self.assertRaises(frappe.ValidationError):
-			self._place(shopper, shipping_option=COURIER, shipping_amount=COURIER_AMOUNT)
+			self._place(shopper, shipping_option=RULED, shipping_amount=RULE_AMOUNT)
 		frappe.clear_messages()
+		refusals = self._logs(cart_module.SHIPPING_QUOTE_REFUSED)
+		self.assertEqual(len(refusals), 1, "refused for the field")
+		self.assertIn("po_no", refusals[0].error)
+		self.assertFalse(self._logs(checkout.SHIPPING_NOT_CHARGED), "refused for its fields, not its price")
+
+		if not custom:
+			return
+		_provider["options"][0]["order_fields"] = {custom[0]: "set by the provider"}
+		order = frappe.get_doc(
+			"Sales Order", self._place(shopper, shipping_option=RULED, shipping_amount=RULE_AMOUNT)["sales_order"]
+		)
+		self.assertEqual(order.get(custom[0]), "set by the provider")
+
+	def test_with_nothing_to_offer_the_shopper_is_told_and_the_operator_once(self):
+		"""Review I3. Mutations: no unavailable message (the page keeps saying "Enter your
+		address"); "Choose a delivery option" at place_order; no Error Log; one per request."""
+		self._no_flat_rate()
+		_provider["options"] = []
+		shopper = self._website_user()
+		self._cart_as(shopper)
+
+		for _attempt in range(2):
+			quotes = checkout.get_shipping_options(address=ADDRESS)
+			self.assertEqual(quotes["options"], [])
+			self.assertEqual(quotes["unavailable"], checkout.NO_DELIVERY)
+		with self.assertRaises(frappe.ValidationError) as refused:
+			self._place(shopper)
+		self.assertIn(checkout.NO_DELIVERY, str(refused.exception))
+		frappe.clear_messages()
+		logs = self._logs(cart_module.NO_DELIVERY_TITLE)
+		self.assertEqual(len(logs), 1, "one Error Log per cause, not one per request")
+		self.assertIn(QUOTES_PATH, logs[0].error)
+
+	def test_the_flat_rate_is_price_checked_when_the_page_sends_one(self):
+		"""Review M9. Mutation: charge shop:flat whatever the page showed."""
+		shopper = self._website_user()
+		self._cart_as(shopper)
+		with self.assertRaises(frappe.ValidationError):
+			self._place(shopper, shipping_option=cart_module.FLAT_OPTION, shipping_amount=SHIPPING - 1)
+		frappe.clear_messages()
+		order = self._place(shopper, shipping_option=cart_module.FLAT_OPTION, shipping_amount=SHIPPING)
+		self.assertEqual(checkout.shipping_charged(frappe.get_doc("Sales Order", order["sales_order"])), SHIPPING)
+
+	def test_a_guest_is_quoted_and_checks_out(self):
+		"""The allow_guest path (review note). Mutation: drop allow_guest from either endpoint."""
+		self._cart_as("Guest")
+		quotes = checkout.get_shipping_options(address=ADDRESS)
+		self.assertIn(COURIER, [o["key"] for o in quotes["options"]])
+		for method in (checkout.get_shipping_options, checkout.place_order):
+			self.assertIn(method, frappe.guest_methods)
+		email = f"guest-396-{frappe.generate_hash(length=6)}@example.test"
+		result = checkout.place_order(
+			customer={"email": email, "full_name": "Guest 396"},
+			address=ADDRESS,
+			shipping_option=COURIER,
+			shipping_amount=COURIER_AMOUNT,
+		)
+		self.assertEqual(frappe.session.user, "Guest")
+		order = frappe.get_doc("Sales Order", result["sales_order"])
+		self.assertEqual(checkout.shipping_charged(order), COURIER_AMOUNT)
 
 
 class TestShippingRuleOption(_QuotesCase):
@@ -333,6 +437,44 @@ class TestShippingRuleOption(_QuotesCase):
 		with self.assertRaises(frappe.ValidationError):
 			self._place(shopper, shipping_option=RULED, shipping_amount=40)
 		frappe.clear_messages()
+		logs = self._logs(checkout.SHIPPING_NOT_CHARGED)
+		self.assertEqual(len(logs), 1)
+		self.assertIn("quoted 40", logs[0].error)
+
+	def test_a_charge_moved_at_submit_refuses_the_order(self):
+		"""Review M4. Mutation: check the charge only after insert (submit validates again;
+		here the rule books 5 more on submit, and the Payment Request would follow it)."""
+		from erpnext.accounts.doctype.shipping_rule.shipping_rule import ShippingRule
+
+		shopper = self._website_user()
+		self._cart_as(shopper)
+		self._ruled(RULE_AMOUNT)
+		real = ShippingRule.add_shipping_rule_to_tax_table
+
+		def moves_on_submit(rule, doc, amount):
+			return real(rule, doc, amount + (5 if doc.docstatus == 1 else 0))
+
+		with patch.object(ShippingRule, "add_shipping_rule_to_tax_table", moves_on_submit):
+			with self.gateway_patch, self.assertRaises(frappe.ValidationError):
+				self._place(shopper, payment_method="gateway", shipping_option=RULED, shipping_amount=RULE_AMOUNT)
+		frappe.clear_messages()
+		self.assertTrue(self._logs(checkout.SHIPPING_NOT_CHARGED))
+
+	def test_past_orders_keep_their_shipping_figure(self):
+		"""Review M8. Mutation: match Shop's row on the current shipping account and the exact
+		translated word (a changed account shows a past order as "Free")."""
+		shopper = self._website_user()
+		self._cart_as(shopper)
+		order = frappe.get_doc("Sales Order", self._place(shopper)["sales_order"])
+		other = frappe.db.get_value(
+			"Account",
+			{"company": self.company, "is_group": 0, "root_type": "Income", "name": ["!=", self.shipping_account]},
+			"name",
+		)
+		frappe.db.set_single_value("Shop Settings", "shipping_account", other)
+		frappe.clear_document_cache("Shop Settings", "Shop Settings")
+		order.taxes[0].description = "SHIPPING"
+		self.assertNotEqual(orders.shipping_label(order), "Free")
 
 
 class TestPickupSearch(_QuotesCase):
@@ -368,10 +510,31 @@ class ClaimingProvider(fulfillment_provider.FulfillmentProvider):
 		return {"status": "Accepted", "carrier": "Test 396", "tracking_number": "T396"}
 
 
+class DuckProvider:
+	"""Duck-typed, as the hook contract allows: no claims_order at all."""
+
+	key = "duck396"
+	label = "Duck 396"
+
+
+class BrokenProvider:
+	key = "broken396"
+	label = "Broken 396"
+
+	def claims_order(self, order) -> bool:
+		raise RuntimeError("provider down")
+
+
 class TestFulfilmentClaim(_QuotesCase):
 	def setUp(self):
 		super().setUp()
-		self._with_provider({"test396": ["shop.tests.test_shipping_quotes.ClaimingProvider"]})
+		self._with_provider(
+			{
+				"test396": ["shop.tests.test_shipping_quotes.ClaimingProvider"],
+				"aaduck396": ["shop.tests.test_shipping_quotes.DuckProvider"],
+				"abroken396": ["shop.tests.test_shipping_quotes.BrokenProvider"],
+			}
+		)
 		ClaimingProvider.sent = []
 
 	def test_the_quoting_courier_books_its_own_order(self):
@@ -381,8 +544,74 @@ class TestFulfilmentClaim(_QuotesCase):
 		self._ruled(RULE_AMOUNT)
 		order = self._place(shopper, shipping_option=RULED, shipping_amount=RULE_AMOUNT)["sales_order"]
 
-		name = fulfillment_service.send(order)
+		try:
+			name = fulfillment_service.send(order)
+		except AttributeError as missing:
+			self.fail(f"a duck-typed provider stopped the send: {missing}")
 
+		# Review M5: a provider with no claims_order, and one that fails, are passed over.
 		self.assertEqual(frappe.db.get_value("Shop Fulfillment", name, "provider"), "test396")
+		self.assertEqual(len(self._logs("Shop fulfilment provider failed to answer claims_order")), 1)
 		self.assertEqual(ClaimingProvider.sent, [order])
 		self.assertEqual(orders.shipment_summary(order).tracking_number, "T396")
+
+
+class TestAddressMatch(_QuotesCase):
+	def test_an_address_in_another_country_is_not_reused(self):
+		"""Review M6. Mutation: match on line, city and postal code only (a door delivery
+		quoted for the typed country lands on an older foreign Address)."""
+		party = frappe.get_doc(
+			{
+				"doctype": "Customer",
+				"customer_name": "Shop 396 Address",
+				"customer_type": "Individual",
+			}
+		).insert(ignore_permissions=True)
+		typed = {"address_line1": "21 Second Road", "city": "Benoni", "pincode": "1514"}
+		foreign = checkout.create_address(
+			party.name, {"full_name": "Shop 396"}, {**typed, "country": "Namibia"}
+		)
+		self.assertIsNone(checkout.find_address(party.name, {**typed, "country": "South Africa"}))
+		self.assertEqual(checkout.find_address(party.name, {**typed, "country": "Namibia"}), foreign.name)
+
+
+HOSTILE = '"><img src=x onerror=alert(1)>'
+
+
+def hostile_points(query, lat, lng):
+	return [{"code": HOSTILE, "name": HOSTILE, "address": HOSTILE}]
+
+
+class TestNoMarkupFromData(_QuotesCase):
+	"""Review C1: a locker name broke out of an attribute and ran script on checkout.
+
+	Shop has no JavaScript test harness (e2e/ is Playwright against a live site), so the
+	guard is in two parts: the server passes a hostile name through as data, unchanged,
+	and the client never turns data into markup. storefront.js builds every node with
+	createElement / textContent / properties (``el``); this test fails if any HTML-string
+	path comes back. The rendered result was also checked in a browser (report, fix round 1).
+	"""
+
+	def test_the_server_passes_names_as_data(self):
+		real = frappe.get_hooks
+
+		def get_hooks(hook=None, *args, **kwargs):
+			if hook == cart_module.PICKUP_SEARCH_HOOK:
+				return {LOCKER: ["shop.tests.test_shipping_quotes.hostile_points"]}
+			return real(hook, *args, **kwargs)
+
+		with patch("frappe.get_hooks", side_effect=get_hooks):
+			[row] = checkout.search_pickup_points(option=LOCKER, query="x")
+		self.assertEqual(row, {"code": HOSTILE, "name": HOSTILE, "address": HOSTILE})
+
+	def test_the_storefront_script_builds_no_markup(self):
+		import os
+		import re
+
+		path = os.path.join(os.path.dirname(cart_module.__file__), "..", "public", "js", "storefront.js")
+		with open(path) as handle:
+			source = handle.read()
+		for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "createContextualFragment"):
+			self.assertNotIn(sink, source, sink)
+		self.assertIsNone(re.search(r"`[^`]*<[a-zA-Z/!]", source), "an HTML template string")
+

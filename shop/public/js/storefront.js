@@ -5,10 +5,25 @@
 		cart: (window.page_data && window.page_data.cart) || null,
 	};
 
-	function esc(value) {
-		const div = document.createElement("div");
-		div.textContent = value == null ? "" : String(value);
-		return div.innerHTML;
+	// Every node is built here, never from an HTML string: a value from the server (an item
+	// name, a carrier's locker name) is set as text or as a property, so it can never close
+	// an attribute or open a tag (PR-Foundry/framework#396, review C1). Strings and numbers
+	// among the children become text nodes.
+	function el(tag, props, ...children) {
+		const node = document.createElement(tag);
+		Object.entries(props || {}).forEach(([key, value]) => {
+			if (value == null || value === false) return;
+			if (key === "class") node.className = value;
+			else if (key === "text") node.textContent = String(value);
+			else if (key === "dataset") Object.assign(node.dataset, value);
+			else if (["value", "checked", "disabled", "type", "name", "id", "htmlFor", "placeholder", "src", "href", "alt", "loading", "autocomplete"].includes(key))
+				node[key] = value;
+			else node.setAttribute(key, String(value));
+		});
+		children.forEach((child) => {
+			if (child != null && child !== false) node.append(child instanceof Node ? child : String(child));
+		});
+		return node;
 	}
 
 	async function call(method, args) {
@@ -119,28 +134,48 @@
 		const list = drawer.querySelector('[data-shop="drawer-items"]');
 		if (!list) return;
 		if (!cart.items.length) {
-			list.innerHTML = '<p class="drawer-empty">Your cart is empty.</p>';
+			list.replaceChildren(el("p", { class: "drawer-empty", text: "Your cart is empty." }));
 			return;
 		}
-		list.innerHTML = cart.items
-			.map(
-				(item) => `
-			<div class="drawer-item">
-				<img class="drawer-thumb" src="${esc(item.image || "")}" alt="" loading="lazy">
-				<div class="drawer-info">
-					<a class="drawer-name" href="/product/${esc(item.slug || "")}">${esc(item.product_name || item.item_code)}</a>
-					<span class="drawer-rate">${esc(item.formatted_rate || "")}</span>
-					<div class="drawer-qty">
-						<button type="button" data-drawer-step="-1" data-item-code="${esc(item.item_code)}" aria-label="Decrease quantity">&minus;</button>
-						<span>${esc(item.qty)}</span>
-						<button type="button" data-drawer-step="1" data-item-code="${esc(item.item_code)}" aria-label="Increase quantity">+</button>
-						<button type="button" class="drawer-remove" data-drawer-step="0" data-item-code="${esc(item.item_code)}">Remove</button>
-					</div>
-				</div>
-				<span class="drawer-amount">${esc(item.formatted_amount || "")}</span>
-			</div>`
-			)
-			.join("");
+		list.replaceChildren(
+			...cart.items.map((item) => {
+				const step = (delta, label, extra) =>
+					el(
+						"button",
+						{
+							type: "button",
+							class: extra,
+							dataset: { drawerStep: String(delta), itemCode: item.item_code },
+							"aria-label": label,
+						},
+						delta === 0 ? "Remove" : delta < 0 ? "\u2212" : "+"
+					);
+				return el(
+					"div",
+					{ class: "drawer-item" },
+					el("img", { class: "drawer-thumb", src: item.image || "", alt: "", loading: "lazy" }),
+					el(
+						"div",
+						{ class: "drawer-info" },
+						el("a", {
+							class: "drawer-name",
+							href: "/product/" + encodeURIComponent(item.slug || ""),
+							text: item.product_name || item.item_code,
+						}),
+						el("span", { class: "drawer-rate", text: item.formatted_rate || "" }),
+						el(
+							"div",
+							{ class: "drawer-qty" },
+							step(-1, "Decrease quantity"),
+							el("span", { text: item.qty }),
+							step(1, "Increase quantity"),
+							step(0, null, "drawer-remove")
+						)
+					),
+					el("span", { class: "drawer-amount", text: item.formatted_amount || "" })
+				);
+			})
+		);
 	}
 
 	async function drawerStep(itemCode, step) {
@@ -485,11 +520,15 @@
 	}
 
 	function summaryValue(label) {
-		// The summary rows are a label paragraph followed by its figure, in every theme.
-		const rows = document.querySelectorAll("p");
-		for (const row of rows) {
-			if (row.textContent.trim().toLowerCase() === label && row.nextElementSibling) {
-				return row.nextElementSibling;
+		// The order summary's money rows are a row of exactly two paragraphs, the label and
+		// its figure, in both generated themes (money_row). Only such a row is updated, never
+		// a stray paragraph that happens to read "Total" (review M10). A data-shop hook in the
+		// generators would be firmer; it needs every theme page re-applied.
+		for (const row of document.querySelectorAll("p")) {
+			const figure = row.nextElementSibling;
+			const pair = row.parentElement && row.parentElement.children.length === 2;
+			if (pair && figure && figure.tagName === "P" && row.textContent.trim().toLowerCase() === label) {
+				return figure;
 			}
 		}
 		return null;
@@ -534,6 +573,7 @@
 		}
 		if (!result.providers) return;
 		shipping.options = result.options || [];
+		shipping.unavailable = result.unavailable || "";
 		if (!shipping.options.some((o) => o.key === shipping.chosen && o.amount != null)) {
 			const first = shipping.options.find((o) => o.amount != null);
 			shipping.chosen = first ? first.key : null;
@@ -543,40 +583,61 @@
 
 	function renderShipping(section) {
 		section.hidden = false;
-		const rows = shipping.options
-			.map((option) => {
-				const available = option.amount != null;
-				const price = available ? option.formatted_amount : "";
-				const note = option.message ? `<span class="shop-shipping-note">${esc(option.message)}</span>` : "";
-				return `<label class="shop-shipping-option" data-available="${available}">
-					<input type="radio" name="shipping_option" value="${esc(option.key)}"
-						${option.key === shipping.chosen ? "checked" : ""} ${available || option.needs_pickup_point ? "" : "disabled"}>
-					<span class="shop-shipping-label">${esc(option.label)}${note}</span>
-					<span class="shop-shipping-price">${esc(price)}</span>
-				</label>`;
-			})
-			.join("");
-		const chosen = shipping.options.find((o) => o.key === shipping.chosen);
-		const picker =
-			chosen && chosen.needs_pickup_point
-				? `<div class="shop-pickup">
-					<label class="shop-pickup-label" for="shop-pickup-search">${esc(chosen.pickup_point_label || "Pickup point")}</label>
-					<input id="shop-pickup-search" type="search" data-shop="pickup-search" autocomplete="off"
-						placeholder="Suburb, town or postal code" value="${esc(shipping.pickupName)}">
-					<ul class="shop-pickup-results" data-shop="pickup-results"></ul>
-				</div>`
-				: "";
-		section.innerHTML = `<legend>Delivery</legend>${
-			shipping.options.length ? rows : '<p class="shop-shipping-note">Enter your address to see delivery options.</p>'
-		}${picker}`;
-		section.querySelectorAll('input[name="shipping_option"]').forEach((radio) =>
+		const rows = shipping.options.map((option) => {
+			const available = option.amount != null;
+			const radio = el("input", {
+				type: "radio",
+				name: "shipping_option",
+				value: option.key,
+				checked: option.key === shipping.chosen,
+				disabled: !(available || option.needs_pickup_point),
+			});
 			radio.addEventListener("change", () => {
 				shipping.chosen = radio.value;
 				renderShipping(section);
-			})
-		);
-		const search = section.querySelector('[data-shop="pickup-search"]');
-		if (search) search.addEventListener("input", () => searchPickupPoints(search.value));
+			});
+			return el(
+				"label",
+				{ class: "shop-shipping-option", dataset: { available: String(available) } },
+				radio,
+				el(
+					"span",
+					{ class: "shop-shipping-label" },
+					option.label,
+					option.message ? el("span", { class: "shop-shipping-note", text: option.message }) : null
+				),
+				el("span", { class: "shop-shipping-price", text: available ? option.formatted_amount : "" })
+			);
+		});
+		const chosen = shipping.options.find((o) => o.key === shipping.chosen);
+		let picker = null;
+		if (chosen && chosen.needs_pickup_point) {
+			const search = el("input", {
+				id: "shop-pickup-search",
+				type: "search",
+				autocomplete: "off",
+				placeholder: "Suburb, town or postal code",
+				value: shipping.pickupName,
+				dataset: { shop: "pickup-search" },
+			});
+			search.addEventListener("input", () => searchPickupPoints(search.value));
+			picker = el(
+				"div",
+				{ class: "shop-pickup" },
+				el("label", {
+					class: "shop-pickup-label",
+					htmlFor: "shop-pickup-search",
+					text: chosen.pickup_point_label || "Pickup point",
+				}),
+				search,
+				el("ul", { class: "shop-pickup-results", dataset: { shop: "pickup-results" } })
+			);
+		}
+		const empty = el("p", {
+			class: "shop-shipping-note",
+			text: shipping.unavailable || "Enter your address to see delivery options.",
+		});
+		section.replaceChildren(el("legend", { text: "Delivery" }), ...(rows.length ? rows : [empty]), ...(picker ? [picker] : []));
 		syncShippingSummary();
 	}
 
@@ -595,19 +656,21 @@
 				showError(error.message);
 				return;
 			}
-			list.innerHTML = points
-				.map(
-					(point) => `<li><button type="button" data-code="${esc(point.code)}" data-name="${esc(point.name)}">
-						<span class="shop-pickup-name">${esc(point.name)}</span>
-						<span class="shop-shipping-note">${esc(point.address)}</span>
-					</button></li>`
-				)
-				.join("");
-			list.querySelectorAll("button").forEach((button) =>
-				button.addEventListener("click", () => {
-					shipping.pickupPoint = button.dataset.code;
-					shipping.pickupName = button.dataset.name;
-					loadShippingOptions();
+			list.replaceChildren(
+				...points.map((point) => {
+					const button = el(
+						"button",
+						{ type: "button" },
+						el("span", { class: "shop-pickup-name", text: point.name }),
+						el("span", { class: "shop-shipping-note", text: point.address })
+					);
+					// Kept in the closure, never read back from the DOM.
+					button.addEventListener("click", () => {
+						shipping.pickupPoint = point.code;
+						shipping.pickupName = point.name;
+						loadShippingOptions();
+					});
+					return el("li", {}, button);
 				})
 			);
 		}, 300);
