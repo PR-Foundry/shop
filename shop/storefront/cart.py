@@ -170,8 +170,8 @@ def cart_payload(cart) -> dict:
 				"formatted_amount": pricing.format_amount(amount),
 			}
 		)
-	# Extra lines (deposits) are charged in full: never discounted, never counted
-	# towards free shipping, exactly as create_sales_order books them.
+	# Extra lines (deposits) are left out of the coupon and the free-shipping test
+	# here. The order spreads the coupon over them (docs/hooks.md, review C1).
 	total = subtotal + extra_total - discount + shipping
 	return {
 		"items": items,
@@ -212,37 +212,45 @@ def extra_lines(cart) -> list[dict]:
 	products = [{"item_code": row.item_code, "qty": flt(row.qty)} for row in cart.items]
 	lines = []
 	for path in frappe.get_hooks(EXTRA_LINES_HOOK):
-		provided = frappe.get_attr(path)(
-			products=[dict(p) for p in products],
-			company=settings.company,
-			price_list=settings.price_list,
-		)
+		try:
+			provided = frappe.get_attr(path)(
+				products=[dict(p) for p in products],
+				company=settings.company,
+				price_list=settings.price_list,
+			)
+		except Exception:
+			_refuse_extra_lines(f"{path} failed", products)
 		for line in provided or []:
-			lines.append(_checked_extra_line(path, line))
+			lines.append(_checked_extra_line(path, line, products))
 	return lines
 
 
-def _checked_extra_line(path: str, line: dict) -> dict:
-	"""Refuse a malformed line loudly: a silent zero would undercharge the order.
-
-	The operator gets the hook and the line in an Error Log; the shopper, who may
-	be a guest, gets a plain refusal without internal names.
-	"""
+def _checked_extra_line(path: str, line: dict, products: list[dict]) -> dict:
+	"""Refuse a malformed line loudly: a silent zero would undercharge the order."""
 	item_code = line.get("item_code") if isinstance(line, dict) else None
 	qty = flt(line.get("qty")) if item_code else 0
 	rate = line.get("rate") if item_code else None
 	if not isinstance(item_code, str) or qty <= 0 or rate is None:
-		frappe.log_error(
-			title=EXTRA_LINE_REFUSED,
-			message=f"{path} returned a malformed extra cart line: {line!r}",
-		)
-		frappe.throw(_("Your cart could not be priced. Please try again later."), title=_("Cart unavailable"))
+		_refuse_extra_lines(f"{path} returned a malformed extra cart line: {line!r}", products)
 	return {
 		"item_code": item_code,
 		"item_name": frappe.get_cached_value("Item", item_code, "item_name") or item_code,
 		"qty": qty,
 		"rate": flt(rate),
 	}
+
+
+def _refuse_extra_lines(what: str, products: list[dict]):
+	"""Log for the operator, refuse the shopper plainly.
+
+	A cart whose extra lines cannot be priced cannot show a true total, so it is
+	refused rather than shown short. The Error Log names the cart's products, so
+	an operator can unpublish the one that triggers it without a deploy; the
+	shopper, who may be a guest, sees no internal names.
+	"""
+	codes = ", ".join(p["item_code"] for p in products)
+	frappe.log_error(title=EXTRA_LINE_REFUSED, message=f"{what}. Cart products: {codes}")
+	frappe.throw(_("Your cart could not be priced. Please try again later."), title=_("Cart unavailable"))
 
 
 def forget_coupon(cart) -> None:

@@ -256,6 +256,26 @@ class TestCheckoutIdentity(CheckoutIdentityTestCase):
 		self.assertEqual(frappe.get_user().name, shopper)
 		self.assertNotIn("System Manager", frappe.get_user().get_roles())
 
+	def test_a_failed_switch_still_restores_the_shopper(self):
+		"""Mutation: set the flag and switch to Administrator before the try (a failure
+		in the switch leaves the flag set for the rest of the request)."""
+		shopper = self._website_user()
+		frappe.set_user(shopper)
+		real_set_user = frappe.set_user
+
+		def set_user(user):
+			if user == "Administrator":
+				raise RuntimeError("switch failed")
+			return real_set_user(user)
+
+		with patch.object(frappe, "set_user", side_effect=set_user):
+			with self.assertRaises(RuntimeError):
+				with checkout.elevated():
+					pass
+
+		self.assertIsNone(checkout.shopper())
+		self.assertEqual(frappe.session.user, shopper)
+
 	def test_a_nested_elevation_keeps_the_real_person(self):
 		"""Mutation: set the flag from the session user every time (an inner
 		elevation names "Administrator"), or clear it on the inner exit."""
@@ -295,7 +315,7 @@ class TestCartExtraLines(CheckoutIdentityTestCase):
 
 	def test_the_cart_shows_and_totals_the_extra_lines(self):
 		"""Mutations: leave extra_total out of total; count the extras towards free
-		shipping; discount them."""
+		shipping. (The coupon is covered by test_the_cart_leaves_extra_lines_out_of_the_coupon.)"""
 		cart = self._cart_as(self._website_user())
 
 		payload = cart_module.cart_payload(cart)
@@ -351,6 +371,42 @@ class TestCartExtraLines(CheckoutIdentityTestCase):
 		for name in self._refusal_logs():
 			frappe.delete_doc("Error Log", name, force=True, ignore_permissions=True)
 
+	def test_the_cart_leaves_extra_lines_out_of_the_coupon(self):
+		"""Mutations: compute the coupon on subtotal + extra_total; take a coupon share
+		off the extra lines in the cart. The order side of the same rule is not tested
+		here: the order still spreads the coupon over the extra lines (review C1, open)."""
+		from shop.api import discounts
+
+		discounts.save_coupon(
+			{"coupon_code": "SHOP388TEN", "discount_type": "Percentage", "value": 10, "enabled": True}
+		)
+		cart = self._cart_as(self._website_user())
+		cart.coupon_code = frappe.db.get_value("Coupon Code", {"coupon_code": "SHOP388TEN"})
+		cart.save(ignore_permissions=True)
+
+		payload = cart_module.cart_payload(cart)
+
+		self.assertEqual(payload["discount"], 0.10 * 2 * PRODUCT_RATE)  # 9.00, not 10.40
+		self.assertEqual(payload["extra_total"], 2 * EXTRA_RATE)
+		# 90 + 14 - 9 + 10 shipping (81 after the coupon is under the threshold)
+		self.assertEqual(payload["total"], 2 * PRODUCT_RATE + 2 * EXTRA_RATE - 9 + SHIPPING)
+
+	def test_a_provider_that_raises_refuses_the_cart_plainly(self):
+		"""Mutations: let the provider's exception through unlogged (the operator cannot
+		find the product); name the hook to the shopper."""
+		self.started = frappe.utils.now()
+		self.addCleanup(self._drop_refusal_logs)
+		cart = self._cart_as(self._website_user())
+
+		with patch(f"{__name__}.provide_extra_lines", side_effect=KeyError("boom")):
+			with self.assertRaises(frappe.ValidationError) as refused:
+				cart_module.extra_lines(cart)
+
+		self.assertNotIn(EXTRA_HOOK_PATH, str(refused.exception))
+		logs = self._refusal_logs()
+		self.assertEqual(len(logs), 1)
+		self.assertIn(self.product, frappe.get_doc("Error Log", logs[0]).error)
+
 	def test_a_malformed_extra_line_is_refused(self):
 		"""Mutation: accept the line unchecked (a missing rate books a 0.00 line and
 		undercharges; a zero quantity books nothing)."""
@@ -368,3 +424,110 @@ class TestCartExtraLines(CheckoutIdentityTestCase):
 					cart_module.extra_lines(cart)
 				self.assertNotIn(EXTRA_HOOK_PATH, str(refused.exception), "no internal names to a shopper")
 		self.assertEqual(len(self._refusal_logs()), 4, "the operator gets each malformed line")
+
+
+class TestSubmitControls(CheckoutIdentityTestCase):
+	"""ERPNext's submit-time money controls decide on the shopper, not Administrator."""
+
+	def setUp(self):
+		super().setUp()
+		self.addCleanup(frappe.clear_document_cache, "Accounts Settings", "Accounts Settings")
+		# A credit controller role Administrator holds: under the old blanket
+		# elevation the submit-time check passed for every shopper.
+		frappe.db.set_single_value("Accounts Settings", "credit_controller", "Accounts Manager")
+		frappe.clear_document_cache("Accounts Settings", "Accounts Settings")
+		self.shopper = self._website_user()
+		self.customer = self._customer_for(self.shopper)
+
+	def _customer_for(self, email: str, credit_limit: float = 0) -> str:
+		customer = frappe.get_doc(
+			{
+				"doctype": "Customer",
+				"customer_name": f"Shop 388 Credit {frappe.generate_hash(length=4)}",
+				"customer_type": "Individual",
+			}
+		).insert(ignore_permissions=True)
+		contact = frappe.get_doc(
+			{
+				"doctype": "Contact",
+				"first_name": "Shop 388",
+				"links": [{"link_doctype": "Customer", "link_name": customer.name}],
+			}
+		)
+		contact.add_email(email, is_primary=True)
+		contact.insert(ignore_permissions=True)
+		return customer.name
+
+	def _limit(self, credit_limit: float):
+		customer = frappe.get_doc("Customer", self.customer)
+		customer.append("credit_limits", {"company": self.company, "credit_limit": credit_limit})
+		customer.save(ignore_permissions=True)
+
+	def _place(self):
+		self._cart_as(self.shopper)
+		queued = len(frappe.local.message_log)
+		try:
+			return checkout.place_order(
+				customer={"email": self.shopper, "full_name": "Shop 388"},
+				address=ADDRESS,
+				payment_method="cod",
+			)
+		finally:
+			self.messages = [str(m) for m in frappe.local.message_log[queued:]]
+
+	def _submitted_orders(self) -> list[str]:
+		return frappe.get_all("Sales Order", {"customer": self.customer, "docstatus": 1}, pluck="name")
+
+	def test_an_order_over_the_credit_limit_is_refused_plainly(self):
+		"""Mutations: drop the pre-submit credit check (the elevated submit checks
+		Administrator's roles and passes); pass no extra_amount (the draft is not yet
+		outstanding); let ERPNext's message through (it names the Customer and the
+		credit controllers' emails)."""
+		self._limit(50)  # the order is 2 x 45 + 10 shipping = 100
+
+		with self.assertRaises(frappe.ValidationError) as refused:
+			self._place()
+
+		self.assertEqual(str(refused.exception), checkout.CREDIT_LIMIT_REFUSAL)
+		self.assertEqual(self._submitted_orders(), [])
+		self.assertFalse([m for m in self.messages if self.customer in m or "@" in m], self.messages)
+
+	def test_an_order_under_the_credit_limit_goes_through(self):
+		"""Mutation: refuse whenever a credit limit exists."""
+		self._limit(1000)
+
+		result = self._place()
+
+		self.assertEqual(self._submitted_orders(), [result["sales_order"]])
+
+	def test_a_bypassed_credit_limit_is_honoured(self):
+		"""Mutation: ignore the Customer's bypass_credit_limit_check."""
+		self._limit(50)
+		frappe.db.set_value(
+			"Customer Credit Limit", {"parent": self.customer}, "bypass_credit_limit_check", 1
+		)
+
+		result = self._place()
+
+		self.assertEqual(self._submitted_orders(), [result["sales_order"]])
+
+	def test_an_authorization_rule_applies_to_the_shopper(self):
+		"""Mutations: drop the pre-submit Authorization Rule check (Administrator holds
+		the approving role); let ERPNext's message through (it names the approvers)."""
+		frappe.get_doc(
+			{
+				"doctype": "Authorization Rule",
+				"transaction": "Sales Order",
+				"based_on": "Grand Total",
+				"company": self.company,
+				"value": 50,
+				"approving_role": "Accounts Manager",
+			}
+		).insert(ignore_permissions=True)
+
+		with self.assertRaises(frappe.ValidationError) as refused:
+			self._place()
+
+		self.assertEqual(str(refused.exception), checkout.APPROVAL_REFUSAL)
+		self.assertEqual(self._submitted_orders(), [])
+		self.assertFalse([m for m in self.messages if "Accounts Manager" in m], self.messages)

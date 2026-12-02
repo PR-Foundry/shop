@@ -24,8 +24,11 @@ Shop calls it with keyword arguments:
 | `price_list` | `Shop Settings.price_list` |
 
 It returns a list of `{"item_code": str, "qty": float > 0, "rate": number}`, or an
-empty list. A line missing `item_code` or `rate`, or with `qty <= 0`, is refused with a
-`ValidationError`: a silent zero would undercharge the order.
+empty list. A line missing `item_code` or `rate`, or with `qty <= 0`, or a provider
+that raises, refuses the cart with a plain `ValidationError`: a silent zero would
+undercharge the order. The Error Log (title "Shop extra cart line refused") names the
+hook and the cart's products, so an operator can unpublish the product that triggers
+it.
 
 What Shop does with the lines:
 
@@ -34,8 +37,13 @@ What Shop does with the lines:
   `subtotal` stays the products alone.
 - `create_sales_order` appends them to the Sales Order exactly as returned (item, qty,
   rate). Shop prices nothing itself.
-- They are never discounted by a coupon and never count towards free shipping. The
-  cart and the order apply that rule the same way.
+- They never count towards free shipping, on the cart or the order.
+- The cart computes a coupon on the products alone. **Known gap
+  (PR-Foundry/framework#388, review C1):** the order books the coupon as a Grand Total
+  `discount_amount`, and ERPNext spreads that over every row, extra lines included. The
+  totals match, but part of the coupon lands on the extra line's `net_amount`. ERPNext
+  Pricing Rules can also re-price an extra line on the order (review C2). Neither is
+  fixed yet; do not rely on extra lines being undiscounted on the order.
 
 Your app must compute the lines with the same code that charges them on the Sales
 Order, so the cart total equals the order total. If your app also reconciles its lines

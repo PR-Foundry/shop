@@ -3,7 +3,7 @@ from contextlib import contextmanager
 import frappe
 from frappe import _
 from frappe.rate_limiter import rate_limit
-from frappe.utils import add_days, flt, nowdate, validate_email_address
+from frappe.utils import add_days, cint, flt, nowdate, validate_email_address
 
 from shop.storefront import cart as cart_module
 from shop.storefront import pricing, stock
@@ -227,11 +227,12 @@ def elevated():
 	original_form_dict = frappe.local.form_dict
 	outer_shopper = frappe.flags.get(SHOPPER_FLAG)
 
-	# A nested elevation keeps the outermost real person, never "Administrator".
-	frappe.flags[SHOPPER_FLAG] = outer_shopper or original_user or "Guest"
-	frappe.set_user("Administrator")  # nosemgrep: frappe-setuser
-	frappe.local.session.data = frappe._dict(original_data or {})
 	try:
+		# Inside the try, so a failure part-way through the switch still restores.
+		# A nested elevation keeps the outermost real person, never "Administrator".
+		frappe.flags[SHOPPER_FLAG] = outer_shopper or original_user or "Guest"
+		frappe.set_user("Administrator")  # nosemgrep: frappe-setuser
+		frappe.local.session.data = frappe._dict(original_data or {})
 		yield
 	finally:
 		frappe.set_user(original_user)  # nosemgrep: frappe-setuser
@@ -408,12 +409,71 @@ def create_sales_order(cart, party: str, shipping_address):
 	sales_order.flags.ignore_permissions = True
 	with elevated():
 		sales_order.insert(ignore_permissions=True)
+	check_order_allowed(sales_order)
+	with elevated():
 		sales_order.submit()
 	if discount:
 		from shop.storefront import coupons
 
 		coupons.redeem(cart.coupon_code)
 	return sales_order
+
+
+CREDIT_LIMIT_REFUSAL = "This order is over your credit limit. Please contact us to place it."
+APPROVAL_REFUSAL = "This order needs approval before it can be placed. Please contact us."
+
+
+def check_order_allowed(sales_order) -> None:
+	"""Run ERPNext's submit-time money controls as the shopper, before the elevated submit.
+
+	PR-Foundry fork patch (PR-Foundry/framework#388). SalesOrder.on_submit runs
+	the credit-limit check and the Authorization Rule check, and both decide on
+	frappe.get_roles() and the session user. Inside elevated() those are
+	Administrator's, so both passed for every shopper. Here they run on the
+	inserted draft as the shopper, with ERPNext's own functions:
+
+	- check_credit_limit with extra_amount = this order's
+	  base_grand_total, which is exactly what get_customer_outstanding
+	  counts for the order once it is submitted; the Customer's own
+	  bypass_credit_limit_check is honoured as SalesOrder.check_credit_limit
+	  honours it;
+	- Authorization Control.validate_approving_authority with the same
+	  arguments on_submit passes.
+
+	ERPNext's refusals name the Customer, its outstanding and the credit
+	controllers' email addresses. A shopper (often a guest) gets plain copy instead.
+	"""
+	from erpnext.selling.doctype.customer.customer import check_credit_limit
+
+	bypass = frappe.db.get_value(
+		"Customer Credit Limit",
+		{"parent": sales_order.customer, "parenttype": "Customer", "company": sales_order.company},
+		"bypass_credit_limit_check",
+	)
+	if not cint(bypass):
+		_refuse_plainly(
+			lambda: check_credit_limit(
+				sales_order.customer, sales_order.company, extra_amount=sales_order.base_grand_total
+			),
+			_(CREDIT_LIMIT_REFUSAL),
+		)
+	_refuse_plainly(
+		lambda: frappe.get_cached_doc("Authorization Control").validate_approving_authority(
+			sales_order.doctype, sales_order.company, sales_order.base_grand_total, sales_order
+		),
+		_(APPROVAL_REFUSAL),
+	)
+
+
+def _refuse_plainly(check, message: str) -> None:
+	"""Run check; on its refusal, drop ERPNext's internal messages and refuse with message."""
+	log = frappe.local.message_log
+	queued = len(log)
+	try:
+		check()
+	except frappe.ValidationError:
+		del log[queued:]
+		frappe.throw(message, title=_("Order not placed"))
 
 
 def apply_taxes(sales_order, settings):
