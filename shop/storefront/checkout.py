@@ -3,7 +3,7 @@ from contextlib import contextmanager
 import frappe
 from frappe import _
 from frappe.rate_limiter import rate_limit
-from frappe.utils import add_days, flt, nowdate, validate_email_address
+from frappe.utils import add_days, cint, flt, nowdate, validate_email_address
 
 from shop.storefront import cart as cart_module
 from shop.storefront import pricing, stock
@@ -130,19 +130,20 @@ def last_shipping_address(customers: list[str]) -> dict | None:
 def place_order(customer: dict, address: dict, payment_method: str = "cod") -> dict:
 	cart = cart_module.resolve_cart()
 	validate_order(cart, customer, payment_method)
-	with elevated():
-		party = get_or_create_customer(customer)
-		shipping_address = create_address(party, customer, address)
-		sales_order = create_sales_order(cart, party, shipping_address)
-		convert_cart(cart, sales_order)
-		confirmation_url = f"/order-confirmation/{sales_order.name}?token={cart.token}"
-		queue_confirmation_email(sales_order, customer["email"], confirmation_url)
-		response = {
-			"sales_order": sales_order.name,
-			"confirmation_url": confirmation_url,
-		}
-		if payment_method == "gateway":
-			response["payment_url"] = create_payment_request(sales_order, customer)
+	# Runs as the shopper (PR-Foundry/framework#388). Only the two ERPNext writes
+	# that check permissions no shopper holds elevate, each inside its own helper.
+	party = get_or_create_customer(customer)
+	shipping_address = create_address(party, customer, address)
+	sales_order = create_sales_order(cart, party, shipping_address)
+	convert_cart(cart, sales_order)
+	confirmation_url = f"/order-confirmation/{sales_order.name}?token={cart.token}"
+	queue_confirmation_email(sales_order, customer["email"], confirmation_url)
+	response = {
+		"sales_order": sales_order.name,
+		"confirmation_url": confirmation_url,
+	}
+	if payment_method == "gateway":
+		response["payment_url"] = create_payment_request(sales_order, customer)
 	return response
 
 
@@ -186,21 +187,62 @@ def confirmation_email_html(sales_order, confirmation_url: str) -> str:
 	"""
 
 
+SHOPPER_FLAG = "shop_shopper"
+"""``frappe.flags`` key naming the real person while Shop runs a write elevated.
+
+Public contract (PR-Foundry/framework#388, documented in ``docs/hooks.md``): inside
+``elevated()`` the session user is Administrator, so an app that must know who is
+really checking out (returnables shows staff-only warnings) reads this flag first.
+It holds the shopper's user id, or "Guest". It is unset outside an elevation.
+"""
+
+
+def shopper() -> str | None:
+	"""The real person behind the current Shop elevation, or None outside one."""
+	return frappe.flags.get(SHOPPER_FLAG)
+
+
 @contextmanager
 def elevated():
-	# ERPNext's SO validation requires Item read perms no shopper role has.
-	# Inputs are fully validated before elevation; scope approved for guest checkout.
-	# set_user mutates session.sid/data in place, so restore the whole identity
-	# or the response reissues a broken sid cookie and logs the shopper out.
+	"""Run one ERPNext write as Administrator, keeping the shopper's identity visible.
+
+	PR-Foundry fork patch (PR-Foundry/framework#388). Upstream wrapped the whole
+	checkout in this, so every permission check and every other app's rule on the
+	path saw Administrator, and ``set_user`` emptied ``session.data.user_type``.
+	Now only the Sales Order insert/submit and the Payment Request (ERPNext checks
+	Account, Item and Payment Request permissions no shopper role holds) run inside
+	it, after every input has been validated as the shopper.
+
+	Inside the block ``frappe.flags.shop_shopper`` names the real person and
+	``session.data`` keeps the shopper's ``user_type``. On the way out the caller's
+	whole identity comes back: ``set_user`` first (it drops every user-derived
+	cache, ``user_perms`` included), then the three request facts it destroys
+	(``sid``, ``data``, ``form_dict``), or the response reissues a broken sid
+	cookie and logs the shopper out (framework#255, pos#609).
+	"""
 	session = frappe.local.session
-	original = (session.user, session.sid, session.data)
-	frappe.set_user("Administrator")
+	original_user = session.user
+	original_sid = session.sid
+	original_data = session.data
+	original_form_dict = frappe.local.form_dict
+	outer_shopper = frappe.flags.get(SHOPPER_FLAG)
+
 	try:
+		# Inside the try, so a failure part-way through the switch still restores.
+		# A nested elevation keeps the outermost real person, never "Administrator".
+		frappe.flags[SHOPPER_FLAG] = outer_shopper or original_user or "Guest"
+		frappe.set_user("Administrator")  # nosemgrep: frappe-setuser
+		frappe.local.session.data = frappe._dict(original_data or {})
 		yield
 	finally:
-		session.user, session.sid, session.data = original
-		frappe.local.cache = {}
-		frappe.local.role_permissions = {}
+		frappe.set_user(original_user)  # nosemgrep: frappe-setuser
+		frappe.local.session.sid = original_sid
+		frappe.local.session.data = original_data
+		frappe.local.form_dict = original_form_dict
+		if outer_shopper:
+			frappe.flags[SHOPPER_FLAG] = outer_shopper
+		else:
+			frappe.flags.pop(SHOPPER_FLAG, None)
 
 
 def validate_order(cart, customer: dict, payment_method: str):
@@ -351,15 +393,113 @@ def create_sales_order(cart, party: str, shipping_address):
 		sales_order.apply_discount_on = "Grand Total"
 		sales_order.discount_amount = discount
 	apply_taxes(sales_order, settings)
+	# Shipping is decided on the products alone, as the cart decides it, so the
+	# extra lines (refundable deposits) go on after it (PR-Foundry/framework#388).
 	apply_shipping(sales_order, settings, discount)
+	for line in cart_module.extra_lines(cart):
+		sales_order.append(
+			"items",
+			{
+				"item_code": line["item_code"],
+				"qty": line["qty"],
+				"rate": line["rate"],
+				"warehouse": settings.default_warehouse,
+			},
+		)
 	sales_order.flags.ignore_permissions = True
-	sales_order.insert(ignore_permissions=True)
-	sales_order.submit()
+	with elevated():
+		_insert_order(sales_order, coupon_applied=bool(discount))
+	check_order_allowed(sales_order)
+	with elevated():
+		sales_order.submit()
 	if discount:
 		from shop.storefront import coupons
 
 		coupons.redeem(cart.coupon_code)
 	return sales_order
+
+
+COUPON_WITH_DEPOSITS_REFUSAL = "This coupon can't be used on an order with container deposits."
+
+
+def _insert_order(sales_order, coupon_applied: bool) -> None:
+	"""Insert the order; a coupon ERPNext cannot keep off the deposits is refused plainly.
+
+	PR-Foundry/framework#394: the erpnext fork refuses an order discount it cannot move
+	off deposit lines without changing a tax (DiscountNotMovableError), in copy written
+	for staff. Here the discount is always the shopper's coupon, so they are told what to
+	do: remove it. (framework#395 makes the rule a per-company setting.)
+	"""
+	try:
+		from erpnext.accounts.discount_exempt_rows import DiscountNotMovableError
+	except ImportError:  # an erpnext without the fork patch never raises it
+		DiscountNotMovableError = None
+	log = frappe.local.message_log
+	queued = len(log)
+	try:
+		sales_order.insert(ignore_permissions=True)
+	except Exception as refused:
+		if coupon_applied and DiscountNotMovableError and isinstance(refused, DiscountNotMovableError):
+			del log[queued:]
+			frappe.throw(_(COUPON_WITH_DEPOSITS_REFUSAL), title=_("Coupon not applied"))
+		raise
+
+
+CREDIT_LIMIT_REFUSAL = "This order is over your credit limit. Please contact us to place it."
+APPROVAL_REFUSAL = "This order needs approval before it can be placed. Please contact us."
+
+
+def check_order_allowed(sales_order) -> None:
+	"""Run ERPNext's submit-time money controls as the shopper, before the elevated submit.
+
+	PR-Foundry fork patch (PR-Foundry/framework#388). SalesOrder.on_submit runs
+	the credit-limit check and the Authorization Rule check, and both decide on
+	frappe.get_roles() and the session user. Inside elevated() those are
+	Administrator's, so both passed for every shopper. Here they run on the
+	inserted draft as the shopper, with ERPNext's own functions:
+
+	- check_credit_limit with extra_amount = this order's
+	  base_grand_total, which is exactly what get_customer_outstanding
+	  counts for the order once it is submitted; the Customer's own
+	  bypass_credit_limit_check is honoured as SalesOrder.check_credit_limit
+	  honours it;
+	- Authorization Control.validate_approving_authority with the same
+	  arguments on_submit passes.
+
+	ERPNext's refusals name the Customer, its outstanding and the credit
+	controllers' email addresses. A shopper (often a guest) gets plain copy instead.
+	"""
+	from erpnext.selling.doctype.customer.customer import check_credit_limit
+
+	bypass = frappe.db.get_value(
+		"Customer Credit Limit",
+		{"parent": sales_order.customer, "parenttype": "Customer", "company": sales_order.company},
+		"bypass_credit_limit_check",
+	)
+	if not cint(bypass):
+		_refuse_plainly(
+			lambda: check_credit_limit(
+				sales_order.customer, sales_order.company, extra_amount=sales_order.base_grand_total
+			),
+			_(CREDIT_LIMIT_REFUSAL),
+		)
+	_refuse_plainly(
+		lambda: frappe.get_cached_doc("Authorization Control").validate_approving_authority(
+			sales_order.doctype, sales_order.company, sales_order.base_grand_total, sales_order
+		),
+		_(APPROVAL_REFUSAL),
+	)
+
+
+def _refuse_plainly(check, message: str) -> None:
+	"""Run check; on its refusal, drop ERPNext's internal messages and refuse with message."""
+	log = frappe.local.message_log
+	queued = len(log)
+	try:
+		check()
+	except frappe.ValidationError:
+		del log[queued:]
+		frappe.throw(message, title=_("Order not placed"))
 
 
 def apply_taxes(sales_order, settings):
@@ -398,13 +538,16 @@ def create_payment_request(sales_order, customer: dict) -> str | None:
 	from erpnext.accounts.doctype.payment_request.payment_request import make_payment_request
 
 	settings = frappe.get_cached_doc("Shop Settings")
-	payment_request = make_payment_request(
-		dt="Sales Order",
-		dn=sales_order.name,
-		recipient_id=customer.get("email"),
-		payment_gateway_account=settings.payment_gateway_account,
-		submit_doc=1,
-		mute_email=1,
-		return_doc=1,
-	)
-	return payment_request.get_payment_url()
+	# make_payment_request checks Payment Request create and Sales Order read, which
+	# no shopper holds; the order is the one this request just placed.
+	with elevated():
+		payment_request = make_payment_request(
+			dt="Sales Order",
+			dn=sales_order.name,
+			recipient_id=customer.get("email"),
+			payment_gateway_account=settings.payment_gateway_account,
+			submit_doc=1,
+			mute_email=1,
+			return_doc=1,
+		)
+		return payment_request.get_payment_url()

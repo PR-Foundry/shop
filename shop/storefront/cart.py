@@ -129,6 +129,9 @@ def cart_payload(cart) -> dict:
 			"is_empty": True,
 			"subtotal": 0,
 			"formatted_subtotal": pricing.format_amount(0),
+			"extra_lines": [],
+			"extra_total": 0,
+			"formatted_extra_total": pricing.format_amount(0),
 			"coupon": None,
 			"discount": 0,
 			"total": 0,
@@ -153,13 +156,33 @@ def cart_payload(cart) -> dict:
 		)
 	coupon, discount = applied_discount(cart, subtotal)
 	shipping = shipping_charge(subtotal - discount)
-	total = subtotal - discount + shipping
+	extras = []
+	extra_total = 0.0
+	for line in extra_lines(cart):
+		amount = flt(line["rate"]) * flt(line["qty"])
+		extra_total += amount
+		extras.append(
+			{
+				**line,
+				"qty": display_qty(line["qty"]),
+				"formatted_rate": pricing.format_amount(line["rate"]),
+				"amount": amount,
+				"formatted_amount": pricing.format_amount(amount),
+			}
+		)
+	# Extra lines (deposits) are left out of the coupon and the free-shipping test,
+	# as on the order: ERPNext leaves rows registered with erpnext_discount_exempt_items
+	# out of the coupon spread and its Pricing Rules (framework#394, docs/hooks.md).
+	total = subtotal + extra_total - discount + shipping
 	return {
 		"items": items,
 		"item_count": display_qty(sum(flt(row.qty) for row in cart.items)),
 		"is_empty": False,
 		"subtotal": subtotal,
 		"formatted_subtotal": pricing.format_amount(subtotal),
+		"extra_lines": extras,
+		"extra_total": extra_total,
+		"formatted_extra_total": pricing.format_amount(extra_total),
 		"coupon": coupon,
 		"discount": discount,
 		"formatted_discount": pricing.format_amount(discount),
@@ -168,6 +191,71 @@ def cart_payload(cart) -> dict:
 		"total": total,
 		"formatted_total": pricing.format_amount(total),
 	}
+
+
+EXTRA_LINES_HOOK = "shop_cart_extra_lines"
+EXTRA_LINE_REFUSED = "Shop extra cart line refused"
+
+
+def extra_lines(cart) -> list[dict]:
+	"""Lines other apps charge with the cart's products, such as container deposits.
+
+	PR-Foundry fork patch (PR-Foundry/framework#388); the hook is documented in
+	``docs/hooks.md``. Each ``shop_cart_extra_lines`` hook is called with the cart's
+	product lines and the Shop company and price list, and returns the lines its
+	app will charge on the Sales Order. The cart shows them and counts them in its
+	total, and ``create_sales_order`` books them as given, so the shopper pays what
+	the cart showed. Shop prices nothing here: each rate is the provider's own.
+	"""
+	if not cart or not cart.items:
+		return []
+	settings = frappe.get_cached_doc("Shop Settings")
+	products = [{"item_code": row.item_code, "qty": flt(row.qty)} for row in cart.items]
+	lines = []
+	for path in frappe.get_hooks(EXTRA_LINES_HOOK):
+		try:
+			provided = frappe.get_attr(path)(
+				products=[dict(p) for p in products],
+				company=settings.company,
+				price_list=settings.price_list,
+			)
+		except Exception:
+			_refuse_extra_lines(f"{path} failed", products, frappe.get_traceback())
+		for line in provided or []:
+			lines.append(_checked_extra_line(path, line, products))
+	return lines
+
+
+def _checked_extra_line(path: str, line: dict, products: list[dict]) -> dict:
+	"""Refuse a malformed line loudly: a silent zero would undercharge the order."""
+	item_code = line.get("item_code") if isinstance(line, dict) else None
+	qty = flt(line.get("qty")) if item_code else 0
+	rate = line.get("rate") if item_code else None
+	if not isinstance(item_code, str) or qty <= 0 or rate is None:
+		_refuse_extra_lines(f"{path} returned a malformed extra cart line: {line!r}", products)
+	return {
+		"item_code": item_code,
+		"item_name": frappe.get_cached_value("Item", item_code, "item_name") or item_code,
+		"qty": qty,
+		"rate": flt(rate),
+	}
+
+
+def _refuse_extra_lines(what: str, products: list[dict], traceback: str = ""):
+	"""Log for the operator, refuse the shopper plainly.
+
+	A cart whose extra lines cannot be priced cannot show a true total, so it is
+	refused rather than shown short. The Error Log names the cart's products, so
+	an operator can unpublish the one that triggers it without a deploy; the
+	shopper, who may be a guest, sees no internal names.
+	"""
+	codes = ", ".join(p["item_code"] for p in products)
+	# ``message`` replaces frappe.log_error's own traceback, so carry the provider's here.
+	message = f"{what}. Cart products: {codes}"
+	if traceback:
+		message += f"\n\n{traceback}"
+	frappe.log_error(title=EXTRA_LINE_REFUSED, message=message)
+	frappe.throw(_("Your cart could not be priced. Please try again later."), title=_("Cart unavailable"))
 
 
 def forget_coupon(cart) -> None:
