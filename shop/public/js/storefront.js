@@ -5,10 +5,25 @@
 		cart: (window.page_data && window.page_data.cart) || null,
 	};
 
-	function esc(value) {
-		const div = document.createElement("div");
-		div.textContent = value == null ? "" : String(value);
-		return div.innerHTML;
+	// Every node is built here, never from an HTML string: a value from the server (an item
+	// name, a carrier's locker name) is set as text or as a property, so it can never close
+	// an attribute or open a tag (PR-Foundry/framework#396, review C1). Strings and numbers
+	// among the children become text nodes.
+	function el(tag, props, ...children) {
+		const node = document.createElement(tag);
+		Object.entries(props || {}).forEach(([key, value]) => {
+			if (value == null || value === false) return;
+			if (key === "class") node.className = value;
+			else if (key === "text") node.textContent = String(value);
+			else if (key === "dataset") Object.assign(node.dataset, value);
+			else if (["value", "checked", "disabled", "type", "name", "id", "htmlFor", "placeholder", "src", "href", "alt", "loading", "autocomplete"].includes(key))
+				node[key] = value;
+			else node.setAttribute(key, String(value));
+		});
+		children.forEach((child) => {
+			if (child != null && child !== false) node.append(child instanceof Node ? child : String(child));
+		});
+		return node;
 	}
 
 	async function call(method, args) {
@@ -119,28 +134,48 @@
 		const list = drawer.querySelector('[data-shop="drawer-items"]');
 		if (!list) return;
 		if (!cart.items.length) {
-			list.innerHTML = '<p class="drawer-empty">Your cart is empty.</p>';
+			list.replaceChildren(el("p", { class: "drawer-empty", text: "Your cart is empty." }));
 			return;
 		}
-		list.innerHTML = cart.items
-			.map(
-				(item) => `
-			<div class="drawer-item">
-				<img class="drawer-thumb" src="${esc(item.image || "")}" alt="" loading="lazy">
-				<div class="drawer-info">
-					<a class="drawer-name" href="/product/${esc(item.slug || "")}">${esc(item.product_name || item.item_code)}</a>
-					<span class="drawer-rate">${esc(item.formatted_rate || "")}</span>
-					<div class="drawer-qty">
-						<button type="button" data-drawer-step="-1" data-item-code="${esc(item.item_code)}" aria-label="Decrease quantity">&minus;</button>
-						<span>${esc(item.qty)}</span>
-						<button type="button" data-drawer-step="1" data-item-code="${esc(item.item_code)}" aria-label="Increase quantity">+</button>
-						<button type="button" class="drawer-remove" data-drawer-step="0" data-item-code="${esc(item.item_code)}">Remove</button>
-					</div>
-				</div>
-				<span class="drawer-amount">${esc(item.formatted_amount || "")}</span>
-			</div>`
-			)
-			.join("");
+		list.replaceChildren(
+			...cart.items.map((item) => {
+				const step = (delta, label, extra) =>
+					el(
+						"button",
+						{
+							type: "button",
+							class: extra,
+							dataset: { drawerStep: String(delta), itemCode: item.item_code },
+							"aria-label": label,
+						},
+						delta === 0 ? "Remove" : delta < 0 ? "\u2212" : "+"
+					);
+				return el(
+					"div",
+					{ class: "drawer-item" },
+					el("img", { class: "drawer-thumb", src: item.image || "", alt: "", loading: "lazy" }),
+					el(
+						"div",
+						{ class: "drawer-info" },
+						el("a", {
+							class: "drawer-name",
+							href: "/product/" + encodeURIComponent(item.slug || ""),
+							text: item.product_name || item.item_code,
+						}),
+						el("span", { class: "drawer-rate", text: item.formatted_rate || "" }),
+						el(
+							"div",
+							{ class: "drawer-qty" },
+							step(-1, "Decrease quantity"),
+							el("span", { text: item.qty }),
+							step(1, "Increase quantity"),
+							step(0, null, "drawer-remove")
+						)
+					),
+					el("span", { class: "drawer-amount", text: item.formatted_amount || "" })
+				);
+			})
+		);
 	}
 
 	async function drawerStep(itemCode, step) {
@@ -289,6 +324,7 @@
 					pincode: data.get("pincode"),
 				},
 				payment_method: data.get("payment_method") || "cod",
+				...shippingChoice(),
 			});
 			window.location.href = result.payment_url || result.confirmation_url;
 		} catch (error) {
@@ -464,6 +500,238 @@
 		}
 	}
 
+	// Delivery options from shop_shipping_quotes providers (PR-Foundry/framework#396).
+	// Nothing renders on a store with no provider: the flat rate stays as it was.
+	const shipping = { options: [], chosen: null, pickupPoint: null, pickupName: "", timer: null };
+
+	function shippingChoice() {
+		const option = shipping.options.find((o) => o.key === shipping.chosen);
+		if (!option) return {};
+		return {
+			shipping_option: option.key,
+			pickup_point: option.needs_pickup_point ? shipping.pickupPoint : undefined,
+			shipping_amount: option.amount,
+		};
+	}
+
+	function checkoutField(name) {
+		const input = document.querySelector(`[data-shop="checkout-form"] [name="${name}"]`);
+		return input ? input.value.trim() : "";
+	}
+
+	function summaryValue(label) {
+		// The order summary's money rows are a row of exactly two paragraphs, the label and
+		// its figure, in both generated themes (money_row). Only such a row is updated, never
+		// a stray paragraph that happens to read "Total" (review M10). A data-shop hook in the
+		// generators would be firmer; it needs every theme page re-applied.
+		for (const row of document.querySelectorAll("p")) {
+			const figure = row.nextElementSibling;
+			const pair = row.parentElement && row.parentElement.children.length === 2;
+			if (pair && figure && figure.tagName === "P" && row.textContent.trim().toLowerCase() === label) {
+				return figure;
+			}
+		}
+		return null;
+	}
+
+	function shippingSection(form) {
+		let section = form.querySelector('[data-shop="shipping-options"]');
+		if (section) return section;
+		section = document.createElement("fieldset");
+		section.dataset.shop = "shipping-options";
+		section.className = "shop-shipping";
+		section.hidden = true;
+		const payment = form.querySelector('input[name="payment_method"]');
+		const anchor = payment ? payment.closest("fieldset, div") : form.querySelector('[type="submit"]');
+		if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(section, anchor);
+		else form.appendChild(section);
+		return section;
+	}
+
+	function scheduleQuote() {
+		clearTimeout(shipping.timer);
+		shipping.timer = setTimeout(loadShippingOptions, 400);
+	}
+
+	async function loadShippingOptions() {
+		const form = document.querySelector('[data-shop="checkout-form"]');
+		if (!form) return;
+		const address = {};
+		["address_line1", "address_line2", "city", "state", "country", "pincode"].forEach((field) => {
+			address[field] = checkoutField(field);
+		});
+		let result;
+		try {
+			result = await call("shop.storefront.checkout.get_shipping_options", {
+				address,
+				phone: checkoutField("phone"),
+				pickup_point: shipping.pickupPoint,
+			});
+		} catch (error) {
+			showError(error.message);
+			return;
+		}
+		if (!result.providers) return;
+		shipping.options = result.options || [];
+		shipping.unavailable = result.unavailable || "";
+		if (!shipping.options.some((o) => o.key === shipping.chosen && o.amount != null)) {
+			const first = shipping.options.find((o) => o.amount != null);
+			shipping.chosen = first ? first.key : null;
+		}
+		renderShipping(shippingSection(form));
+	}
+
+	function renderShipping(section) {
+		section.hidden = false;
+		const rows = shipping.options.map((option) => {
+			const available = option.amount != null;
+			const radio = el("input", {
+				type: "radio",
+				name: "shipping_option",
+				value: option.key,
+				checked: option.key === shipping.chosen,
+				disabled: !(available || option.needs_pickup_point),
+			});
+			radio.addEventListener("change", () => {
+				shipping.chosen = radio.value;
+				renderShipping(section);
+			});
+			return el(
+				"label",
+				{ class: "shop-shipping-option", dataset: { available: String(available) } },
+				radio,
+				el(
+					"span",
+					{ class: "shop-shipping-label" },
+					option.label,
+					option.message ? el("span", { class: "shop-shipping-note", text: option.message }) : null
+				),
+				el("span", { class: "shop-shipping-price", text: available ? option.formatted_amount : "" })
+			);
+		});
+		const chosen = shipping.options.find((o) => o.key === shipping.chosen);
+		let picker = null;
+		if (chosen && chosen.needs_pickup_point) {
+			const search = el("input", {
+				id: "shop-pickup-search",
+				type: "search",
+				autocomplete: "off",
+				placeholder: "Suburb, town or postal code",
+				value: shipping.pickupName,
+				dataset: { shop: "pickup-search" },
+			});
+			search.addEventListener("input", () => searchPickupPoints(search.value));
+			picker = el(
+				"div",
+				{ class: "shop-pickup" },
+				el("label", {
+					class: "shop-pickup-label",
+					htmlFor: "shop-pickup-search",
+					text: chosen.pickup_point_label || "Pickup point",
+				}),
+				search,
+				el("ul", { class: "shop-pickup-results", dataset: { shop: "pickup-results" } })
+			);
+		}
+		const empty = el("p", {
+			class: "shop-shipping-note",
+			text: shipping.unavailable || "Enter your address to see delivery options.",
+		});
+		section.replaceChildren(el("legend", { text: "Delivery" }), ...(rows.length ? rows : [empty]), ...(picker ? [picker] : []));
+		syncShippingSummary();
+	}
+
+	async function searchPickupPoints(query) {
+		clearTimeout(shipping.searchTimer);
+		shipping.searchTimer = setTimeout(async () => {
+			const list = document.querySelector('[data-shop="pickup-results"]');
+			if (!list || query.trim().length < 2) return;
+			let points = [];
+			try {
+				points = await call("shop.storefront.checkout.search_pickup_points", {
+					option: shipping.chosen,
+					query,
+				});
+			} catch (error) {
+				showError(error.message);
+				return;
+			}
+			list.replaceChildren(
+				...points.map((point) => {
+					const button = el(
+						"button",
+						{ type: "button" },
+						el("span", { class: "shop-pickup-name", text: point.name }),
+						el("span", { class: "shop-shipping-note", text: point.address })
+					);
+					// Kept in the closure, never read back from the DOM.
+					button.addEventListener("click", () => {
+						shipping.pickupPoint = point.code;
+						shipping.pickupName = point.name;
+						loadShippingOptions();
+					});
+					return el("li", {}, button);
+				})
+			);
+		}, 300);
+	}
+
+	function syncShippingSummary() {
+		const option = shipping.options.find((o) => o.key === shipping.chosen);
+		const submit = document.querySelector('[data-shop="checkout-form"] [type="submit"]');
+		const ready = !!option && option.amount != null && (!option.needs_pickup_point || !!shipping.pickupPoint);
+		if (submit) submit.disabled = !ready;
+		if (!option || option.amount == null) return;
+		const shippingCell = summaryValue("shipping");
+		const totalCell = summaryValue("total");
+		if (shippingCell) shippingCell.textContent = option.formatted_amount;
+		if (totalCell) totalCell.textContent = option.formatted_total;
+	}
+
+	// Theme-neutral: inherits the page's font and colour, so both themes keep their look
+	// without a re-generated page (the picker is added by script, not by the theme).
+	const SHIPPING_CSS = `
+		.shop-shipping { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; width: 100%; }
+		.shop-shipping legend { font-weight: 600; font-size: 15px; padding: 0 0 8px; }
+		.shop-shipping-option { display: flex; align-items: flex-start; gap: 12px; padding: 12px 0;
+			border-bottom: 1px solid color-mix(in srgb, currentColor 14%, transparent); cursor: pointer; }
+		.shop-shipping-option[data-available="false"] { cursor: default; }
+		.shop-shipping-option input { flex-shrink: 0; margin-top: 3px; }
+		.shop-shipping-label { flex: 1; display: flex; flex-direction: column; gap: 2px; font-size: 15px; line-height: 20px; }
+		.shop-shipping-price { flex-shrink: 0; min-width: 72px; text-align: right; font-variant-numeric: tabular-nums; font-size: 15px; }
+		.shop-shipping-note { font-size: 13px; line-height: 18px; opacity: 0.72; }
+		.shop-pickup { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; }
+		.shop-pickup-label { font-size: 14px; font-weight: 500; }
+		.shop-pickup input { font: inherit; padding: 10px 12px; border: 1px solid color-mix(in srgb, currentColor 24%, transparent);
+			border-radius: 6px; background: transparent; color: inherit; }
+		.shop-pickup-results { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+		.shop-pickup-results button { all: unset; box-sizing: border-box; width: 100%; cursor: pointer; padding: 10px 2px;
+			display: flex; flex-direction: column; gap: 2px; border-bottom: 1px solid color-mix(in srgb, currentColor 10%, transparent); }
+		.shop-pickup-results button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+		.shop-pickup-name { font-size: 15px; }
+	`;
+
+	function injectShippingStyles() {
+		if (document.getElementById("shop-shipping-css")) return;
+		const style = document.createElement("style");
+		style.id = "shop-shipping-css";
+		style.textContent = SHIPPING_CSS;
+		document.head.appendChild(style);
+	}
+
+	function initShipping() {
+		const form = document.querySelector('[data-shop="checkout-form"]');
+		if (!form) return;
+		injectShippingStyles();
+		["address_line1", "city", "state", "country", "pincode", "phone"].forEach((name) => {
+			const input = form.querySelector(`[name="${name}"]`);
+			if (input) input.addEventListener("change", scheduleQuote);
+		});
+		const picker = document.querySelector('[data-shop="address-picker"]');
+		if (picker) picker.addEventListener("change", scheduleQuote);
+		loadShippingOptions();
+	}
+
 	function initFilters() {
 		const toggle = document.querySelector('[data-shop="filter-toggle"]');
 		const panel = document.querySelector('[data-shop="filter-panel"]');
@@ -497,6 +765,7 @@
 		syncPaymentUI();
 		initBuyBar();
 		initFilters();
+		initShipping();
 		document
 			.querySelectorAll('[data-shop="checkout-form"] input[name="payment_method"]')
 			.forEach((radio) => radio.addEventListener("change", syncPaymentUI));

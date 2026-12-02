@@ -155,7 +155,10 @@ def cart_payload(cart) -> dict:
 			}
 		)
 	coupon, discount = applied_discount(cart, subtotal)
-	shipping = shipping_charge(subtotal - discount)
+	# With a shipping-quote provider and no flat rate, delivery is priced at checkout,
+	# once there is an address: the cart shows no figure rather than a false "Free".
+	shipping_pending = shipping_decided_at_checkout()
+	shipping = 0.0 if shipping_pending else shipping_charge(subtotal - discount)
 	extras = []
 	extra_total = 0.0
 	for line in extra_lines(cart):
@@ -187,7 +190,10 @@ def cart_payload(cart) -> dict:
 		"discount": discount,
 		"formatted_discount": pricing.format_amount(discount),
 		"shipping": shipping,
-		"formatted_shipping": pricing.format_amount(shipping) if shipping else "Free",
+		"formatted_shipping": _("Calculated at checkout")
+		if shipping_pending
+		else (pricing.format_amount(shipping) if shipping else "Free"),
+		"shipping_pending": shipping_pending,
 		"total": total,
 		"formatted_total": pricing.format_amount(total),
 	}
@@ -267,7 +273,36 @@ def forget_coupon(cart) -> None:
 		frappe.db.commit()
 
 
-def shipping_charge(order_value: float) -> float:
+SHIPPING_QUOTES_HOOK = "shop_shipping_quotes"
+PICKUP_SEARCH_HOOK = "shop_pickup_point_search"
+FLAT_OPTION = "shop:flat"
+SHIPPING_QUOTE_REFUSED = "Shop shipping quote refused"
+# What the browser may see of an option. shipping_rule and order_fields are the
+# provider's instructions to the Sales Order, never the shopper's business.
+PUBLIC_OPTION_FIELDS = ("key", "label", "amount", "message", "needs_pickup_point", "pickup_point_label")
+
+
+def shipping_charge(
+	order_value: float,
+	products: list[dict] | None = None,
+	option: str | None = None,
+	address: dict | None = None,
+	phone: str | None = None,
+	pickup_point: str | None = None,
+) -> float:
+	"""What delivery costs: Shop's flat rate, or the chosen provider option's quote.
+
+	PR-Foundry fork patch (PR-Foundry/framework#396). With no ``option`` (or Shop's own
+	``shop:flat``) this is upstream's flat rate, unchanged. A provider's option is priced
+	by its ``shop_shipping_quotes`` hook (``docs/hooks.md``) through ``chosen_shipping``.
+	"""
+	if not option or option == FLAT_OPTION:
+		return _flat_rate(order_value)
+	chosen = chosen_shipping(products or [], order_value, option, address, phone, pickup_point)
+	return flt(chosen["amount"])
+
+
+def _flat_rate(order_value: float) -> float:
 	settings = frappe.get_cached_doc("Shop Settings")
 	rate = flt(settings.get("flat_shipping_rate"))
 	if not rate or not settings.get("shipping_account"):
@@ -276,6 +311,184 @@ def shipping_charge(order_value: float) -> float:
 	if threshold and order_value >= threshold:
 		return 0.0
 	return rate
+
+
+def flat_rate_configured() -> bool:
+	settings = frappe.get_cached_doc("Shop Settings")
+	return bool(flt(settings.get("flat_shipping_rate")) and settings.get("shipping_account"))
+
+
+def has_shipping_providers() -> bool:
+	return bool(frappe.get_hooks(SHIPPING_QUOTES_HOOK))
+
+
+def shipping_decided_at_checkout() -> bool:
+	"""A provider prices delivery and there is no flat rate to fall back on.
+
+	Upstream treated an unconfigured flat rate as free delivery. With a provider
+	installed that would let a shopper skip the courier's charge, so the shopper
+	must choose one of the provider's options instead.
+	"""
+	return has_shipping_providers() and not flat_rate_configured()
+
+
+def shipping_options(
+	products: list[dict],
+	order_value: float,
+	address: dict | None = None,
+	phone: str | None = None,
+	pickup_point: str | None = None,
+) -> list[dict]:
+	"""Every delivery option for these products and this address, Shop's flat rate first.
+
+	PR-Foundry fork patch (PR-Foundry/framework#396). Each ``shop_shipping_quotes``
+	hook returns its options; ``docs/hooks.md`` is the contract. Shop's flat rate is
+	offered when it is configured, or when no provider is installed (upstream's
+	behaviour, free when unset). An option whose ``amount`` is ``None`` is shown with
+	its ``message`` but cannot be chosen.
+	"""
+	settings = frappe.get_cached_doc("Shop Settings")
+	options = []
+	if flat_rate_configured() or not has_shipping_providers():
+		options.append(
+			{
+				"key": FLAT_OPTION,
+				"label": _("Standard delivery"),
+				"amount": _flat_rate(order_value),
+				"message": "",
+				"needs_pickup_point": False,
+				"pickup_point_label": "",
+			}
+		)
+	context = {
+		"products": [dict(p) for p in products],
+		"order_value": flt(order_value),
+		"company": settings.company,
+		"currency": settings.currency
+		or frappe.get_cached_value("Company", settings.company, "default_currency"),
+		"price_list": settings.price_list,
+		"address": dict(address) if address else None,
+		"phone": phone or None,
+		"pickup_point": pickup_point or None,
+	}
+	seen = {FLAT_OPTION}
+	for path in frappe.get_hooks(SHIPPING_QUOTES_HOOK):
+		try:
+			provided = frappe.get_attr(path)(**{k: (list(v) if k == "products" else v) for k, v in context.items()})
+		except Exception:
+			_refuse_shipping(f"{path} failed", products, frappe.get_traceback())
+		for option in provided or []:
+			checked = _checked_option(path, option, products)
+			if checked["key"] in seen:
+				_refuse_shipping(f"{path} returned a duplicate shipping option key {checked['key']!r}", products)
+			seen.add(checked["key"])
+			options.append(checked)
+	return options
+
+
+def chosen_shipping(
+	products: list[dict],
+	order_value: float,
+	option: str,
+	address: dict | None = None,
+	phone: str | None = None,
+	pickup_point: str | None = None,
+) -> dict:
+	"""The one option the shopper chose, freshly quoted; refused if it cannot be charged."""
+	for candidate in shipping_options(products, order_value, address, phone, pickup_point):
+		if candidate["key"] != option:
+			continue
+		if candidate["amount"] is None:
+			frappe.throw(
+				candidate["message"] or _("That delivery option is not available for this order."),
+				title=_("Delivery not available"),
+			)
+		if candidate["needs_pickup_point"] and not pickup_point:
+			frappe.throw(
+				_("Choose a {0} for this delivery option.").format(
+					(candidate["pickup_point_label"] or _("pickup point")).lower()
+				),
+				title=_("Delivery not chosen"),
+			)
+		return candidate
+	frappe.throw(
+		_("That delivery option is not available for this order. Please choose another."),
+		title=_("Delivery not available"),
+	)
+
+
+def public_option(option: dict) -> dict:
+	return {field: option.get(field) for field in PUBLIC_OPTION_FIELDS}
+
+
+def _checked_option(path: str, option: dict, products: list[dict]) -> dict:
+	"""Refuse a malformed option loudly: a silent zero would give delivery away."""
+	if not isinstance(option, dict):
+		_refuse_shipping(f"{path} returned a malformed shipping option: {option!r}", products)
+	key, label, amount = option.get("key"), option.get("label"), option.get("amount")
+	malformed = (
+		not isinstance(key, str)
+		or not key
+		or not isinstance(label, str)
+		or (amount is not None and (isinstance(amount, bool) or not isinstance(amount, int | float)))
+		or (amount is not None and amount < 0)
+		or not isinstance(option.get("order_fields") or {}, dict)
+	)
+	if malformed:
+		_refuse_shipping(f"{path} returned a malformed shipping option: {option!r}", products)
+	return {
+		"key": key,
+		"label": label,
+		"amount": None if amount is None else flt(amount),
+		"message": option.get("message") or "",
+		"needs_pickup_point": bool(option.get("needs_pickup_point")),
+		"pickup_point_label": option.get("pickup_point_label") or "",
+		"shipping_rule": option.get("shipping_rule") or None,
+		"order_fields": dict(option.get("order_fields") or {}),
+	}
+
+
+def _refuse_shipping(what: str, products: list[dict], traceback: str = ""):
+	"""Log for the operator, refuse the shopper plainly (as ``_refuse_extra_lines``)."""
+	codes = ", ".join(p["item_code"] for p in products)
+	message = f"{what}. Cart products: {codes}"
+	if traceback:
+		message += f"\n\n{traceback}"
+	frappe.log_error(title=SHIPPING_QUOTE_REFUSED, message=message)
+	frappe.throw(_("Delivery could not be priced. Please try again later."), title=_("Delivery unavailable"))
+
+
+NO_DELIVERY_TITLE = "Shop: no delivery option available"
+_REPORT_EVERY_SECONDS = 3600
+
+
+def report_no_delivery() -> None:
+	"""Tell the operator, once an hour per set of providers, that checkout offers nothing.
+
+	PR-Foundry/framework#396 (review I3): with a provider and no flat rate, a provider that
+	offers nothing (switched off, misconfigured) stops every order. Failing closed is right,
+	free delivery would be wrong, but it must be visible. Guests reach this up to 60 times
+	a minute, so it is one Error Log per cause, never one per request.
+	"""
+	providers = sorted(frappe.get_hooks(SHIPPING_QUOTES_HOOK))
+	key = "shop:no_delivery:" + ",".join(providers)
+	if frappe.cache.get_value(key):
+		return
+	frappe.cache.set_value(key, 1, expires_in_sec=_REPORT_EVERY_SECONDS)
+	frappe.log_error(
+		title=NO_DELIVERY_TITLE,
+		message=(
+			"Checkout offered no delivery option: no flat rate is set (Shop Settings) and no "
+			f"shop_shipping_quotes provider returned one. Providers: {', '.join(providers)}. "
+			"Check each provider's settings (for Courier Guy: Courier Guy Settings enabled, "
+			"API key, origin locker), or set a flat rate."
+		),
+	)
+
+
+def cart_products(cart) -> list[dict]:
+	"""The cart's product lines in the shape every Shop hook receives."""
+	return [{"item_code": row.item_code, "qty": flt(row.qty), "rate": flt(row.rate)} for row in cart.items]
 
 
 def applied_discount(cart, subtotal: float):

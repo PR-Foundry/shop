@@ -4,7 +4,7 @@ import frappe
 from frappe import _
 from frappe.utils import flt
 
-from shop.fulfillment.provider import get_provider
+from shop.fulfillment.provider import get_provider, provider_claiming
 
 OPEN_STATUSES = ("Pending", "Accepted", "Shipped")
 
@@ -19,7 +19,8 @@ def send(order_name: str, provider_key: str | None = None) -> str:
 	)
 	if existing:
 		frappe.throw(_("This order is already with a fulfillment provider"))
-	key = provider_key or configured_provider()
+	# The courier the shopper chose at checkout books its own order (framework#396).
+	key = provider_key or provider_claiming(order) or configured_provider()
 	provider = get_provider(key)
 	if not provider.is_configured():
 		frappe.throw(_("{0} is not set up yet. {1}").format(provider.label, provider.setup_hint()))

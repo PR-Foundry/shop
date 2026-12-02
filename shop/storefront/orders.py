@@ -152,9 +152,11 @@ def shipment_summary(order_name: str) -> dict | None:
 
 
 def shipping_label(order) -> str:
-	charge = sum(
-		tax.tax_amount for tax in order.taxes if (tax.description or "").strip().lower() == "shipping"
-	)
+	# A provider's delivery is booked by its Shipping Rule, under the rule's own label
+	# (PR-Foundry/framework#396), so it is found by the rule, not by the word "Shipping".
+	from shop.storefront.checkout import shipping_charged
+
+	charge = shipping_charged(order)
 	return pricing.format_amount(charge) if charge else "Free"
 
 
