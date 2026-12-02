@@ -6,6 +6,7 @@ from shop.fulfillment import service
 from shop.fulfillment.provider import available, get_provider
 from shop.storefront import cart, checkout
 from shop.tests.demo_data import uses_demo_data
+from shop.tests.own_delivery import own_delivery
 
 BUYER = {"email": "fulfil-buyer@example.com", "full_name": "Fulfil Buyer"}
 ADDRESS = {
@@ -20,6 +21,8 @@ ADDRESS = {
 @uses_demo_data
 class TestFulfillment(IntegrationTestCase):
 	def setUp(self):
+		# Delivery and Shop Settings are the test's own, not the site's (framework#396).
+		own_delivery(self)
 		frappe.db.delete("Shop Cart")
 		if hasattr(frappe.local, "request"):
 			del frappe.local.request

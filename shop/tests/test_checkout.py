@@ -2,6 +2,7 @@ import frappe
 from frappe.tests import IntegrationTestCase
 
 from shop.storefront import cart, checkout, orders
+from shop.tests.own_delivery import own_delivery
 
 BUYER = {"email": "jane@example.com", "full_name": "Jane Doe", "phone": "9999999999"}
 ADDRESS = {
@@ -15,6 +16,8 @@ ADDRESS = {
 
 class TestCheckout(IntegrationTestCase):
 	def setUp(self):
+		# Delivery and Shop Settings are the test's own, not the site's (framework#396).
+		own_delivery(self)
 		frappe.db.delete("Shop Cart")
 		if hasattr(frappe.local, "request"):
 			del frappe.local.request

@@ -3,6 +3,7 @@ from frappe.tests import IntegrationTestCase
 
 from shop.storefront import cart, checkout, orders
 from shop.tests.demo_data import uses_demo_data
+from shop.tests.own_delivery import own_delivery
 
 BUYER = {"email": "shipping-buyer@example.com", "full_name": "Shipping Buyer"}
 ADDRESS = {"address_line1": "8 Freight Road", "city": "Bengaluru", "country": "India"}
@@ -11,6 +12,8 @@ ADDRESS = {"address_line1": "8 Freight Road", "city": "Bengaluru", "country": "I
 @uses_demo_data
 class TestShipping(IntegrationTestCase):
 	def setUp(self):
+		# Delivery and Shop Settings are the test's own, not the site's (framework#396).
+		own_delivery(self)
 		frappe.db.delete("Shop Cart")
 		if hasattr(frappe.local, "request"):
 			del frappe.local.request

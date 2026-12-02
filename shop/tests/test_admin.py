@@ -5,6 +5,7 @@ from shop.api import analytics, carts, customers, discounts, inventory, orders, 
 from shop.storefront import cart as storefront_cart
 from shop.storefront import checkout
 from shop.tests.demo_data import uses_demo_data
+from shop.tests.own_delivery import own_delivery
 
 BUYER = {"email": "admin-test-buyer@example.com", "full_name": "Admin Test Buyer"}
 ADDRESS = {"address_line1": "11 Admin Way", "city": "Bengaluru", "country": "India"}
@@ -13,6 +14,8 @@ ADDRESS = {"address_line1": "11 Admin Way", "city": "Bengaluru", "country": "Ind
 @uses_demo_data
 class TestAdminApi(IntegrationTestCase):
 	def setUp(self):
+		# Delivery and Shop Settings are the test's own, not the site's (framework#396).
+		own_delivery(self)
 		frappe.db.delete("Shop Cart")
 		if hasattr(frappe.local, "request"):
 			del frappe.local.request
