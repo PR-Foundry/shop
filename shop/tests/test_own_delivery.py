@@ -13,7 +13,7 @@ import frappe
 from frappe.tests import IntegrationTestCase
 
 from shop.storefront import cart as cart_module
-from shop.tests.own_delivery import own_delivery
+from shop.tests.own_delivery import delete_own_ledger_rows, own_delivery
 
 SAVEPOINT = "shop_own_delivery_test"
 
@@ -108,3 +108,60 @@ class TestOwnDelivery(IntegrationTestCase):
 
 		for field, value in before.items():
 			self.assertEqual(frappe.db.get_single_value("Shop Settings", field) or None, value or None, field)
+
+	def test_a_recycled_voucher_names_older_ledger_rows_survive_the_cleanup(self):
+		"""framework#396: a test once deleted ledger rows by voucher_no alone, and with a
+		recycled Payment Entry name that wiped 1,752 GL and 864 Payment Ledger rows of older,
+		deleted vouchers. The cleanup removes only rows of the test's own voucher: same type,
+		same name, created no earlier than the voucher. Mutations: drop the creation bound;
+		drop the voucher type; accept a missing creation. Nothing here commits."""
+		frappe.db.savepoint(SAVEPOINT)
+		self.addCleanup(frappe.db.rollback, save_point=SAVEPOINT)
+		recycled = f"SHOP-396-RECYCLED-{frappe.generate_hash(length=6)}"
+		account = frappe.db.get_value("Account", {"is_group": 0}, ["name", "company"], as_dict=True)
+		now = frappe.utils.now_datetime()
+		created = frappe.utils.add_to_date(now, minutes=-1)  # when "the test" made its voucher
+
+		def ledger_row(doctype, voucher_type, when, **fields):
+			doc = frappe.get_doc(
+				{
+					"doctype": doctype,
+					"name": frappe.generate_hash(length=10),
+					"voucher_type": voucher_type,
+					"voucher_no": recycled,
+					"company": account.company,
+					"posting_date": frappe.utils.today(),
+					"is_cancelled": 1,
+					**fields,
+				}
+			)
+			doc.db_insert()
+			frappe.db.set_value(doctype, doc.name, "creation", when, update_modified=False)
+			return doc.name
+
+		older_gl = ledger_row(
+			"GL Entry", "Payment Entry", frappe.utils.add_days(now, -5), account=account.name
+		)
+		own_gl = ledger_row("GL Entry", "Payment Entry", now, account=account.name)
+		other_type_gl = ledger_row("GL Entry", "Journal Entry", now, account=account.name)
+		older_sle = ledger_row("Stock Ledger Entry", "Payment Entry", frappe.utils.add_days(now, -5))
+		own_sle = ledger_row("Stock Ledger Entry", "Payment Entry", now)
+
+		delete_own_ledger_rows("Payment Entry", recycled, created)
+
+		self.assertTrue(
+			frappe.db.exists("GL Entry", older_gl), "an older voucher's row under the recycled name"
+		)
+		self.assertTrue(frappe.db.exists("Stock Ledger Entry", older_sle))
+		self.assertTrue(
+			frappe.db.exists("GL Entry", other_type_gl), "another voucher type with the same name"
+		)
+		self.assertFalse(frappe.db.exists("GL Entry", own_gl), "the test's own row is removed")
+		self.assertFalse(frappe.db.exists("Stock Ledger Entry", own_sle))
+		for missing in (
+			(None, recycled, created),
+			("Payment Entry", None, created),
+			("Payment Entry", recycled, None),
+		):
+			with self.assertRaises(ValueError):
+				delete_own_ledger_rows(*missing)
