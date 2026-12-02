@@ -345,12 +345,35 @@ class TestQuotes(_QuotesCase):
 		self.assertFalse(self._logs(checkout.SHIPPING_NOT_CHARGED), "refused for its fields, not its price")
 
 		if not custom:
-			return
+			# Visible, never a quiet pass (re-review N3). A temporary Custom Field is not
+			# made here: it is an ALTER TABLE, which commits this test's writes past the
+			# rollback, and Frappe keeps the column after the field is deleted. The unit
+			# test below covers the acceptance on any site.
+			self.skipTest("no plain-text Sales Order custom field on this site for the placed-order half")
 		_provider["options"][0]["order_fields"] = {custom[0]: "set by the provider"}
 		order = frappe.get_doc(
 			"Sales Order", self._place(shopper, shipping_option=RULED, shipping_amount=RULE_AMOUNT)["sales_order"]
 		)
 		self.assertEqual(order.get(custom[0]), "set by the provider")
+
+	def test_a_custom_field_is_accepted_and_a_standard_one_refused(self):
+		"""Re-review N3: the acceptance half runs on every site, with no schema change.
+		Mutations: drop custom-field values; accept standard fields."""
+		meta = frappe.get_meta("Sales Order")
+		probe = frappe._dict(fieldname="shop396_probe", fieldtype="Data", is_custom_field=1)
+		real_get_field = type(meta).get_field
+
+		def get_field(self_meta, fieldname):
+			return probe if fieldname == probe.fieldname else real_get_field(self_meta, fieldname)
+
+		with patch.object(type(meta), "get_field", get_field):
+			fields = checkout._provider_order_fields(
+				{"key": COURIER, "order_fields": {"shop396_probe": "kept"}}
+			)
+			self.assertEqual(fields, {"shop396_probe": "kept"})
+			with self.assertRaises(frappe.ValidationError):
+				checkout._provider_order_fields({"key": COURIER, "order_fields": {"po_no": "x"}})
+		frappe.clear_messages()
 
 	def test_with_nothing_to_offer_the_shopper_is_told_and_the_operator_once(self):
 		"""Review I3. Mutations: no unavailable message (the page keeps saying "Enter your
