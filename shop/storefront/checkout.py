@@ -408,7 +408,7 @@ def create_sales_order(cart, party: str, shipping_address):
 		)
 	sales_order.flags.ignore_permissions = True
 	with elevated():
-		sales_order.insert(ignore_permissions=True)
+		_insert_order(sales_order, coupon_applied=bool(discount))
 	check_order_allowed(sales_order)
 	with elevated():
 		sales_order.submit()
@@ -417,6 +417,32 @@ def create_sales_order(cart, party: str, shipping_address):
 
 		coupons.redeem(cart.coupon_code)
 	return sales_order
+
+
+COUPON_WITH_DEPOSITS_REFUSAL = "This coupon can't be used on an order with container deposits."
+
+
+def _insert_order(sales_order, coupon_applied: bool) -> None:
+	"""Insert the order; a coupon ERPNext cannot keep off the deposits is refused plainly.
+
+	PR-Foundry/framework#394: the erpnext fork refuses an order discount it cannot move
+	off deposit lines without changing a tax (DiscountNotMovableError), in copy written
+	for staff. Here the discount is always the shopper's coupon, so they are told what to
+	do: remove it. (framework#395 makes the rule a per-company setting.)
+	"""
+	try:
+		from erpnext.accounts.discount_exempt_rows import DiscountNotMovableError
+	except ImportError:  # an erpnext without the fork patch never raises it
+		DiscountNotMovableError = None
+	log = frappe.local.message_log
+	queued = len(log)
+	try:
+		sales_order.insert(ignore_permissions=True)
+	except Exception as refused:
+		if coupon_applied and DiscountNotMovableError and isinstance(refused, DiscountNotMovableError):
+			del log[queued:]
+			frappe.throw(_(COUPON_WITH_DEPOSITS_REFUSAL), title=_("Coupon not applied"))
+		raise
 
 
 CREDIT_LIMIT_REFUSAL = "This order is over your credit limit. Please contact us to place it."

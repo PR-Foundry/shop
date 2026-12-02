@@ -392,6 +392,34 @@ class TestCartExtraLines(CheckoutIdentityTestCase):
 		# 90 + 14 - 9 + 10 shipping (81 after the coupon is under the threshold)
 		self.assertEqual(payload["total"], 2 * PRODUCT_RATE + 2 * EXTRA_RATE - 9 + SHIPPING)
 
+	def test_a_coupon_erpnext_cannot_keep_off_the_deposits_is_refused_plainly(self):
+		"""Mutation: let ERPNext's refusal through (staff copy about "deposit lines" and
+		"tax", and nothing tells the shopper to remove the coupon)."""
+		from erpnext.accounts.discount_exempt_rows import DiscountNotMovableError
+
+		from shop.api import discounts
+
+		discounts.save_coupon(
+			{"coupon_code": "SHOP394TEN", "discount_type": "Percentage", "value": 10, "enabled": True}
+		)
+		shopper = self._website_user()
+		cart = self._cart_as(shopper)
+		cart.coupon_code = frappe.db.get_value("Coupon Code", {"coupon_code": "SHOP394TEN"})
+		cart.save(ignore_permissions=True)
+		order_class = type(frappe.new_doc("Sales Order"))
+
+		def refuse(*args, **kwargs):
+			frappe.throw("no product on this document has the same tax", exc=DiscountNotMovableError)
+
+		with patch.object(order_class, "insert", side_effect=refuse):
+			with self.assertRaises(frappe.ValidationError) as refused:
+				checkout.place_order(customer={"email": shopper, "full_name": "Shop 388"}, address=ADDRESS)
+
+		self.assertEqual(str(refused.exception), checkout.COUPON_WITH_DEPOSITS_REFUSAL)
+		self.assertFalse(
+			[m for m in frappe.local.message_log if "same tax" in str(m)], "ERPNext's staff copy is dropped"
+		)
+
 	def test_a_provider_that_raises_refuses_the_cart_plainly(self):
 		"""Mutations: let the provider's exception through unlogged (the operator cannot
 		find the product); name the hook to the shopper; drop the traceback."""
