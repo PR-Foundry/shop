@@ -114,8 +114,10 @@ def get_agent_status() -> dict:
 	agent = frappe.db.get_value("Flow Agent", AGENT_TITLE, ["enabled", "model"], as_dict=True)
 	if not agent.model:
 		return {"ready": False, "reason": "no_model"}
+	if not agent.enabled:
+		return {"ready": False, "reason": "disabled", "agent": AGENT_TITLE, "model": agent.model}
 	return {
-		"ready": bool(agent.enabled),
+		"ready": True,
 		"agent": AGENT_TITLE,
 		"model": agent.model,
 		"tools": frappe.db.count("Flow Agent Tool", {"parent": AGENT_TITLE}),
