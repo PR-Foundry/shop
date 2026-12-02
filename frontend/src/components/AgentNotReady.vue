@@ -29,16 +29,34 @@ import LucideSparkles from '~icons/lucide/sparkles'
 
 const props = defineProps<{ reason?: string }>()
 
-// The model form lives in the flow app; without it "Add a model" would open a page that does not exist.
-const canAddModel = computed(() => props.reason !== 'not_installed')
+// The model form lives in the flow app, so offer it only when flow is there and lacks a model.
+const canAddModel = computed(() => props.reason === 'no_model')
 
-const title = computed(() =>
-	canAddModel.value ? 'Connect a model to use the assistant' : 'The assistant is not set up',
-)
+const copy = computed(() => {
+	switch (props.reason) {
+		case 'no_model':
+			return {
+				title: 'Connect a model to use the assistant',
+				text: 'No model is configured yet. Add one with your provider key to switch the assistant on.',
+			}
+		case 'not_installed':
+			return {
+				title: 'The assistant is not set up',
+				text: 'The assistant needs an AI engine that is not set up on this site.',
+			}
+		case 'disabled':
+			return {
+				title: 'The assistant is switched off',
+				text: 'The assistant is turned off for this store. Ask an administrator to enable it.',
+			}
+		default:
+			return {
+				title: "The assistant isn't available right now",
+				text: 'Its status could not be read. Try again in a moment.',
+			}
+	}
+})
 
-const explanation = computed(() =>
-	canAddModel.value
-		? 'No model is configured yet. Add one with your provider key to switch the assistant on.'
-		: 'The assistant needs an AI engine that is not set up on this site.',
-)
+const title = computed(() => copy.value.title)
+const explanation = computed(() => copy.value.text)
 </script>
