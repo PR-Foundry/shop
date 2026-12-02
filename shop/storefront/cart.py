@@ -2,6 +2,7 @@ import frappe
 from frappe import _
 from frappe.rate_limiter import rate_limit
 from frappe.utils import add_days, flt, nowdate
+from frappe.utils.caching import request_cache
 
 from shop.storefront import pricing
 
@@ -318,8 +319,49 @@ def flat_rate_configured() -> bool:
 	return bool(flt(settings.get("flat_shipping_rate")) and settings.get("shipping_account"))
 
 
+SERVES_FAILED = "Shop shipping provider failed to answer serves"
+
+
+def serving_providers(company: str | None = None) -> list[str]:
+	"""The ``shop_shipping_quotes`` providers that serve this company (Shop's by default).
+
+	PR-Foundry fork patch (PR-Foundry/framework#396, rounds 4 and 5). A provider function
+	may carry a ``serves(company) -> bool`` attribute; one without it serves every company,
+	as before. A provider that does not serve the company is treated as absent, so a
+	company that does not use it gets upstream Shop: the flat rate, free when unset.
+
+	A provider that will not import, or whose ``serves`` raises, is counted as serving and
+	logged once an hour: the cart still renders, and checkout fails closed (the quote is
+	refused) rather than giving delivery away. Asked once per request.
+	"""
+	return list(_serving_providers(company or frappe.get_cached_doc("Shop Settings").company))
+
+
+@request_cache
+def _serving_providers(company: str) -> tuple[str, ...]:
+	serving = []
+	for path in frappe.get_hooks(SHIPPING_QUOTES_HOOK):
+		try:
+			serves = getattr(frappe.get_attr(path), "serves", None)
+			if serves is None or serves(company):
+				serving.append(path)
+		except Exception:
+			_report_serves_failure(path, company)
+			serving.append(path)
+	return tuple(serving)
+
+
+def _report_serves_failure(path: str, company: str) -> None:
+	key = f"shop:serves_failed:{path}"
+	if frappe.cache.get_value(key):
+		return
+	frappe.cache.set_value(key, 1, expires_in_sec=_REPORT_EVERY_SECONDS)
+	frappe.log_error(title=SERVES_FAILED, message=f"{path} for {company}\n\n{frappe.get_traceback()}")
+
+
 def has_shipping_providers() -> bool:
-	return bool(frappe.get_hooks(SHIPPING_QUOTES_HOOK))
+	"""A provider prices delivery for Shop's company (round 4: not merely installed)."""
+	return bool(serving_providers())
 
 
 def shipping_decided_at_checkout() -> bool:
@@ -372,7 +414,7 @@ def shipping_options(
 		"pickup_point": pickup_point or None,
 	}
 	seen = {FLAT_OPTION}
-	for path in frappe.get_hooks(SHIPPING_QUOTES_HOOK):
+	for path in serving_providers(settings.company):
 		try:
 			provided = frappe.get_attr(path)(**{k: (list(v) if k == "products" else v) for k, v in context.items()})
 		except Exception:
@@ -470,7 +512,7 @@ def report_no_delivery() -> None:
 	free delivery would be wrong, but it must be visible. Guests reach this up to 60 times
 	a minute, so it is one Error Log per cause, never one per request.
 	"""
-	providers = sorted(frappe.get_hooks(SHIPPING_QUOTES_HOOK))
+	providers = sorted(serving_providers())
 	key = "shop:no_delivery:" + ",".join(providers)
 	if frappe.cache.get_value(key):
 		return

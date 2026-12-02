@@ -1,3 +1,4 @@
+import inspect
 from contextlib import contextmanager
 
 import frappe
@@ -198,7 +199,13 @@ def search_pickup_points(option: str, query: str | None = None, lat: float | Non
 	if not path:
 		return []
 	path = path[-1] if isinstance(path, list) else path
-	results = frappe.get_attr(path)(query=_plain(query, 80), lat=lat, lng=lng) or []
+	search = frappe.get_attr(path)
+	kwargs = {"query": _plain(query, 80), "lat": lat, "lng": lng}
+	# The company lets the provider return nothing where it does not serve (round 4). It is
+	# passed only to a search that takes it, so a provider written before it keeps working.
+	if "company" in inspect.signature(search).parameters:
+		kwargs["company"] = frappe.get_cached_doc("Shop Settings").company
+	results = search(**kwargs) or []
 	return [
 		{"code": str(row.get("code")), "name": str(row.get("name") or ""), "address": str(row.get("address") or "")}
 		for row in results[:50]

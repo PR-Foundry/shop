@@ -52,6 +52,7 @@ def provide_quotes(products, order_value, company, currency, price_list, address
 
 
 def search_points(query, lat, lng):
+	"""Written before ``company`` was passed: Shop must keep calling it (round 4)."""
 	return [{"code": "LK-1", "name": f"Locker near {query}", "address": "1 Test Road", "secret": "x"}]
 
 
@@ -68,6 +69,11 @@ class _QuotesCase(CheckoutIdentityTestCase):
 		self.log_started = frappe.utils.now()
 		self.addCleanup(self._drop_error_logs)
 		frappe.cache.delete_keys("shop:no_delivery:")
+		frappe.cache.delete_keys("shop:serves_failed:")
+		self.addCleanup(frappe.cache.delete_keys, "shop:serves_failed:")
+		# serving_providers is cached per request; a test process is one long "request".
+		frappe.local.request_cache.clear()
+		self.addCleanup(frappe.local.request_cache.clear)
 		self.addCleanup(frappe.cache.delete_keys, "shop:no_delivery:")
 
 	LOG_TITLES = (
@@ -75,6 +81,7 @@ class _QuotesCase(CheckoutIdentityTestCase):
 		checkout.SHIPPING_NOT_CHARGED,
 		cart_module.NO_DELIVERY_TITLE,
 		"Shop fulfilment provider failed to answer claims_order",
+		"Shop shipping provider failed to answer serves",
 	)
 
 	def _logs(self, title: str) -> list:
@@ -500,6 +507,135 @@ class TestShippingRuleOption(_QuotesCase):
 		self.assertNotEqual(orders.shipping_label(order), "Free")
 
 
+class TestProviderServes(_QuotesCase):
+	"""framework#396 round 4: a provider may declare which companies it serves.
+
+	A provider that does not serve the Shop company is treated as absent, so a company
+	that does not use it behaves exactly like upstream Shop with no provider: the flat
+	rate, free when unset, no picker and no Error Log.
+	"""
+
+	def setUp(self):
+		super().setUp()
+		self._with_provider()
+
+	def _serves(self, answer: bool) -> list:
+		asked = []
+
+		def serves(company):
+			asked.append(company)
+			return answer
+
+		serves_patch = patch.object(provide_quotes, "serves", serves, create=True)
+		serves_patch.start()
+		self.addCleanup(serves_patch.stop)
+		frappe.local.request_cache.clear()
+		return asked
+
+	def test_a_company_the_provider_does_not_serve_is_upstream_shop(self):
+		"""Mutations: count the hook as "a provider prices delivery" whatever serves()
+		says (the shop is blocked and logged); still call the provider's quotes; ignore
+		serves() in the cart's shipping figure."""
+		self._no_flat_rate()
+		asked = self._serves(False)
+		shopper = self._website_user()
+		cart = self._cart_as(shopper)
+
+		payload = cart_module.cart_payload(cart)
+		self.assertFalse(payload["shipping_pending"])
+		self.assertEqual(payload["formatted_shipping"], "Free")
+		quotes = checkout.get_shipping_options(address=ADDRESS)
+		self.assertFalse(quotes["providers"], "no picker, as on a site without the provider")
+		self.assertEqual([(o["key"], o["amount"]) for o in quotes["options"]], [(cart_module.FLAT_OPTION, 0)])
+		self.assertEqual(quotes["unavailable"], "")
+		order = frappe.get_doc("Sales Order", self._place(shopper)["sales_order"])
+		self.assertEqual(checkout.shipping_charged(order), 0)
+		self.assertEqual(order.grand_total, 2 * PRODUCT_RATE)
+
+		self.assertEqual(_provider["calls"], [], "a provider that does not serve is never asked to quote")
+		self.assertIn(self.company, asked)
+		self.assertEqual(self._logs(cart_module.NO_DELIVERY_TITLE), [])
+
+	SERVES_FAILED = "Shop shipping provider failed to answer serves"
+
+	def test_a_serves_that_raises_counts_as_serving_and_logs_once_an_hour(self):
+		"""Round 5 (R4-M3). Mutations: treat a failing serves() as not serving (delivery
+		given away); log on every call."""
+		self._no_flat_rate()
+
+		def serves(company):
+			raise RuntimeError("serves is broken")
+
+		with patch.object(provide_quotes, "serves", serves, create=True):
+			self._cart_as(self._website_user())
+			for _request in range(3):
+				frappe.local.request_cache.clear()  # three separate requests
+				quotes = checkout.get_shipping_options(address=ADDRESS)
+				self.assertTrue(quotes["providers"])
+				self.assertIn(COURIER, [o["key"] for o in quotes["options"]])
+		logs = self._logs(self.SERVES_FAILED)
+		self.assertEqual(len(logs), 1, "once an hour per provider, not once per call")
+		self.assertIn(QUOTES_PATH, logs[0].error)
+
+	def test_a_provider_that_will_not_import_leaves_the_cart_working_and_checkout_closed(self):
+		"""Round 5 (R4-M2): a stale hook path must not break every cart page. Mutations:
+		import the provider outside the try (the cart page raises); count it as absent
+		(free delivery); log on every call."""
+		self._no_flat_rate()
+		broken = "shop.tests.no_such_provider_module.quotes"
+		real = frappe.get_hooks
+
+		def get_hooks(hook=None, *args, **kwargs):
+			if hook == cart_module.SHIPPING_QUOTES_HOOK:
+				return [broken]
+			return real(hook, *args, **kwargs)
+
+		cart = self._cart_as(self._website_user())
+		with patch("frappe.get_hooks", side_effect=get_hooks):
+			for _request in range(3):
+				frappe.local.request_cache.clear()
+				try:
+					payload = cart_module.cart_payload(cart)  # the cart page renders
+				except Exception as broken_page:
+					self.fail(f"a provider that will not import broke the cart page: {broken_page!r}")
+				self.assertTrue(payload["shipping_pending"], "fails closed: no free delivery")
+			with self.assertRaises(frappe.ValidationError):
+				checkout.get_shipping_options(address=ADDRESS)
+		frappe.clear_messages()
+		logs = self._logs(self.SERVES_FAILED)
+		self.assertEqual(len(logs), 1)
+		self.assertIn(broken, logs[0].error)
+
+	def test_serving_providers_is_asked_once_per_request(self):
+		"""Round 5 (R4-M3). Mutation: drop the per-request cache (serves runs for the cart,
+		the options and every has_shipping_providers call)."""
+		asked = self._serves(True)
+		cart = self._cart_as(self._website_user())
+		asked.clear()
+		frappe.local.request_cache.clear()
+		cart_module.cart_payload(cart)
+		checkout.get_shipping_options(address=ADDRESS)
+		self.assertEqual(asked, [self.company])
+
+	def test_a_serving_provider_with_nothing_to_offer_still_blocks_and_logs_once(self):
+		"""The gap is real for a company the provider serves. Mutation: treat a provider
+		that serves but returns nothing as absent (free delivery instead of a courier)."""
+		self._no_flat_rate()
+		self._serves(True)
+		_provider["options"] = []
+		shopper = self._website_user()
+		self._cart_as(shopper)
+
+		quotes = checkout.get_shipping_options(address=ADDRESS)
+		self.assertTrue(quotes["providers"])
+		self.assertEqual(quotes["unavailable"], checkout.NO_DELIVERY)
+		with self.assertRaises(frappe.ValidationError) as refused:
+			self._place(shopper)
+		self.assertIn(checkout.NO_DELIVERY, str(refused.exception))
+		frappe.clear_messages()
+		self.assertEqual(len(self._logs(cart_module.NO_DELIVERY_TITLE)), 1)
+
+
 class TestPickupSearch(_QuotesCase):
 	def setUp(self):
 		super().setUp()
@@ -601,8 +737,28 @@ class TestAddressMatch(_QuotesCase):
 HOSTILE = '"><img src=x onerror=alert(1)>'
 
 
-def hostile_points(query, lat, lng):
+def hostile_points(query, lat, lng, company=None):
 	return [{"code": HOSTILE, "name": HOSTILE, "address": HOSTILE}]
+
+
+def company_points(query, lat, lng, company=None):
+	return [{"code": f"LK-{company}", "name": "Company locker", "address": ""}]
+
+
+class TestSearchCompany(_QuotesCase):
+	def test_the_search_is_told_the_company_when_it_asks(self):
+		"""Round 4 (R3-M2). Mutations: never pass company; always pass it (a provider
+		written before it, test_search_goes_to_the_options_provider_only, then breaks)."""
+		real = frappe.get_hooks
+
+		def get_hooks(hook=None, *args, **kwargs):
+			if hook == cart_module.PICKUP_SEARCH_HOOK:
+				return {LOCKER: ["shop.tests.test_shipping_quotes.company_points"]}
+			return real(hook, *args, **kwargs)
+
+		with patch("frappe.get_hooks", side_effect=get_hooks):
+			[row] = checkout.search_pickup_points(option=LOCKER, query="x")
+		self.assertEqual(row["code"], f"LK-{self.company}")
 
 
 class TestNoMarkupFromData(_QuotesCase):
