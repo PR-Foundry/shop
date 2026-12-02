@@ -317,7 +317,11 @@ def delete_products_and_collections():
 
 
 def delete_stock_entries():
-	started = frappe.utils.now_datetime()
+	"""Cancel and delete the demo's Stock Entries.
+
+	The cancel leaves the entries' cancelled ledger rows, as ERPNext does: production code
+	never deletes ledger rows (PR-Foundry/framework#396).
+	"""
 	entries = frappe.get_all(
 		"Stock Entry Detail",
 		filters={"item_code": ["like", f"{DEMO_PREFIX}%"]},
@@ -326,32 +330,10 @@ def delete_stock_entries():
 	)
 	for name in entries:
 		entry = frappe.get_doc("Stock Entry", name)
-		created = entry.creation
 		if entry.docstatus == 1:
 			entry.flags.ignore_permissions = True
 			entry.cancel()
 		frappe.delete_doc("Stock Entry", name, ignore_permissions=True, force=True)
-		# The cancel leaves the entry's stock and GL rows (originals and reversals); with
-		# the entry gone they point at nothing, so they go with it (PR-Foundry/framework#396),
-		# as ERPNext's own delete_linked_ledger_entries does. Only this entry's rows: a
-		# deleted entry's name can come back from the naming series, so rows older than
-		# this entry belong to someone else.
-		frappe.db.delete(
-			"Stock Ledger Entry",
-			{
-				"voucher_type": "Stock Entry",
-				"voucher_no": name,
-				"item_code": ["like", f"{DEMO_PREFIX}%"],
-				"creation": [">=", created],
-			},
-		)
-		frappe.db.delete(
-			"GL Entry", {"voucher_type": "Stock Entry", "voucher_no": name, "creation": [">=", created]}
-		)
-	# The cancels queue item-and-warehouse reposts for the demo items; they go too.
-	frappe.db.delete(
-		"Repost Item Valuation", {"item_code": ["like", f"{DEMO_PREFIX}%"], "creation": [">=", started]}
-	)
 
 
 def delete_prices():

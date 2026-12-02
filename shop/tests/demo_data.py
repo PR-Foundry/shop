@@ -11,6 +11,11 @@ whole demo set (items, prices, products, reviews, collections, stock entries, th
 WELCOME10 coupon and its Grand Total Pricing Rule) is permanent. So after the rollback,
 if the class created the demo and any of it survived, `shop.demo.teardown()` removes it
 and that is committed. A demo the site already had before the class is left alone.
+
+teardown cancels the demo's Stock Entries and leaves their cancelled ledger rows, as
+ERPNext does. Those rows are the class's own, so the test cleanup then removes them with
+`own_delivery.delete_own_ledger_rows`: by voucher type, name and the entry's own creation,
+never by name alone (stock entry names are recycled).
 """
 
 import frappe
@@ -32,13 +37,33 @@ def demo_present() -> bool:
 	)
 
 
-def remove_committed_demo(site_had_demo: bool) -> None:
+def remove_committed_demo(site_had_demo: bool, class_started) -> None:
 	"""After the class rollback: remove a demo this class created that a commit kept."""
 	if site_had_demo or not demo_present():
 		return
-	from shop.demo import teardown
+	from shop.demo import DEMO_PREFIX, teardown
+	from shop.tests.own_delivery import delete_own_ledger_rows
 
+	own_entries = frappe.get_all(
+		"Stock Entry",
+		filters={
+			"name": [
+				"in",
+				frappe.get_all(
+					"Stock Entry Detail",
+					filters={"item_code": ["like", f"{DEMO_PREFIX}%"]},
+					pluck="parent",
+					distinct=True,
+				)
+				or [""],
+			],
+			"creation": [">=", class_started],
+		},
+		fields=["name", "creation"],
+	)
 	teardown()
+	for entry in own_entries:
+		delete_own_ledger_rows("Stock Entry", entry.name, entry.creation)
 	frappe.db.commit()
 
 
@@ -48,9 +73,10 @@ def uses_demo_data(cls):
 	def setUpClass(klass):
 		original(klass)
 		site_had_demo = demo_present()
+		class_started = frappe.utils.now_datetime()
 		klass.addClassCleanup(frappe.clear_cache)
 		# Class cleanups run last in, first out: the flag, the rollback, then this.
-		klass.addClassCleanup(remove_committed_demo, site_had_demo)
+		klass.addClassCleanup(remove_committed_demo, site_had_demo, class_started)
 		klass.addClassCleanup(frappe.db.rollback)
 		frappe.flags.shop_demo_data = True
 		klass.addClassCleanup(frappe.flags.pop, "shop_demo_data", None)

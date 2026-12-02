@@ -91,8 +91,8 @@ def _end_test_transaction(snapshot: dict) -> None:
 def remove_committed_orders(orders: list[str], created_since) -> None:
 	"""Remove what a committing checkout test created (STANDARD 5.5), and commit that.
 
-	For each Sales Order: its Payment Entries (cancelled, with their GL, Payment Ledger
-	and Advance Payment Ledger rows), its Payment Requests (cancelled) and their Integration
+	For each Sales Order: its Payment Entries (cancelled, then their own ledger rows through
+	``delete_own_ledger_rows``), its Payment Requests (cancelled) and their Integration
 	Requests, its Shop Carts and queued emails, then the order itself (cancelled). Then the
 	Addresses, Contacts and Customers of those orders created since ``created_since``. Only
 	records the test produced are touched.
@@ -106,10 +106,9 @@ def remove_committed_orders(orders: list[str], created_since) -> None:
 			"Payment Entry Reference", filters={"reference_name": order}, pluck="parent", distinct=True
 		)
 		for entry in entries:
+			created = frappe.db.get_value("Payment Entry", entry, "creation")
 			_cancel_and_delete("Payment Entry", entry)
-			for ledger in ("GL Entry", "Payment Ledger Entry", "Advance Payment Ledger Entry"):
-				if frappe.db.exists("DocType", ledger):
-					frappe.db.delete(ledger, {"voucher_no": entry})
+			delete_own_ledger_rows("Payment Entry", entry, created)
 		for request in frappe.get_all("Payment Request", filters={"reference_name": order}, pluck="name"):
 			for log in frappe.get_all(
 				"Integration Request", filters={"reference_docname": request}, pluck="name"
@@ -134,6 +133,36 @@ def remove_committed_orders(orders: list[str], created_since) -> None:
 		if frappe.db.get_value("Customer", party, "creation") >= created_since:
 			frappe.delete_doc("Customer", party, force=True, ignore_permissions=True)
 	frappe.db.commit()
+
+
+# Ledger tables a test may clean, and only for a voucher it created itself.
+LEDGERS = (
+	"GL Entry",
+	"Payment Ledger Entry",
+	"Advance Payment Ledger Entry",
+	"Stock Ledger Entry",
+	"Repost Item Valuation",
+)
+
+
+def delete_own_ledger_rows(voucher_type: str, voucher_no: str, created) -> None:
+	"""Delete the ledger rows of one voucher this test created, and nothing older.
+
+	PR-Foundry/framework#396. Test cleanup only; production code never deletes ledger rows.
+	Voucher names are recycled by the naming series, and earlier deleted vouchers of the
+	same name leave cancelled ledger rows behind, so a delete by ``voucher_no`` alone wipes
+	every one of them. The filter is always the voucher type, the name, and a creation no
+	earlier than the voucher's own (``created``, read when the test made it). A ledger
+	without a ``voucher_type`` column is skipped, never deleted by name alone.
+	"""
+	if not (voucher_type and voucher_no and created):
+		raise ValueError("delete_own_ledger_rows needs the voucher type, the name and its creation")
+	for ledger in LEDGERS:
+		if not frappe.db.exists("DocType", ledger) or not frappe.get_meta(ledger).has_field("voucher_type"):
+			continue
+		frappe.db.delete(
+			ledger, {"voucher_type": voucher_type, "voucher_no": voucher_no, "creation": [">=", created]}
+		)
 
 
 def _cancel_and_delete(doctype: str, name: str) -> None:
