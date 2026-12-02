@@ -318,8 +318,35 @@ def flat_rate_configured() -> bool:
 	return bool(flt(settings.get("flat_shipping_rate")) and settings.get("shipping_account"))
 
 
+SERVES_FAILED = "Shop shipping provider failed to answer serves"
+
+
+def serving_providers(company: str | None = None) -> list[str]:
+	"""The ``shop_shipping_quotes`` providers that serve this company (Shop's by default).
+
+	PR-Foundry fork patch (PR-Foundry/framework#396, round 4). A provider function may
+	carry a ``serves(company) -> bool`` attribute; one without it serves every company,
+	as before. A provider that does not serve the company is treated as absent, so a
+	company that does not use it gets upstream Shop: the flat rate, free when unset.
+	A ``serves`` that raises is logged and counted as serving: the shop then fails closed
+	(a refused quote) rather than giving delivery away.
+	"""
+	company = company or frappe.get_cached_doc("Shop Settings").company
+	serving = []
+	for path in frappe.get_hooks(SHIPPING_QUOTES_HOOK):
+		serves = getattr(frappe.get_attr(path), "serves", None)
+		try:
+			if serves is None or serves(company):
+				serving.append(path)
+		except Exception:
+			frappe.log_error(title=SERVES_FAILED, message=f"{path} for {company}\n\n{frappe.get_traceback()}")
+			serving.append(path)
+	return serving
+
+
 def has_shipping_providers() -> bool:
-	return bool(frappe.get_hooks(SHIPPING_QUOTES_HOOK))
+	"""A provider prices delivery for Shop's company (round 4: not merely installed)."""
+	return bool(serving_providers())
 
 
 def shipping_decided_at_checkout() -> bool:
@@ -372,7 +399,7 @@ def shipping_options(
 		"pickup_point": pickup_point or None,
 	}
 	seen = {FLAT_OPTION}
-	for path in frappe.get_hooks(SHIPPING_QUOTES_HOOK):
+	for path in serving_providers(settings.company):
 		try:
 			provided = frappe.get_attr(path)(**{k: (list(v) if k == "products" else v) for k, v in context.items()})
 		except Exception:
@@ -470,7 +497,7 @@ def report_no_delivery() -> None:
 	free delivery would be wrong, but it must be visible. Guests reach this up to 60 times
 	a minute, so it is one Error Log per cause, never one per request.
 	"""
-	providers = sorted(frappe.get_hooks(SHIPPING_QUOTES_HOOK))
+	providers = sorted(serving_providers())
 	key = "shop:no_delivery:" + ",".join(providers)
 	if frappe.cache.get_value(key):
 		return

@@ -89,6 +89,30 @@ shop_shipping_quotes = ["my_app.shop_shipping.quotes"]
 shop_pickup_point_search = {"my_app:locker": "my_app.shop_shipping.search_pickup_points"}
 ```
 
+### Which companies a provider serves (optional `serves`)
+
+Not every company on a site uses every provider. Give the quote function a `serves`
+attribute to say which Shop companies it serves:
+
+```python
+def serves(company: str) -> bool:
+    return company_uses_my_courier(company)
+
+quotes.serves = serves
+```
+
+Shop asks `serves(Shop Settings.company)` before anything else. A provider that does not
+serve the company is treated as **absent**: it is not asked to quote, it does not count
+as "a provider prices delivery", and so a company that does not use it behaves exactly
+like upstream Shop with no provider (the flat rate, free when unset, no picker and no
+Error Log). A provider without `serves` serves every company, as before. A `serves` that
+raises is logged ("Shop shipping provider failed to answer serves") and counted as
+serving, so the shop fails closed rather than giving delivery away.
+
+The pickup-point search function is passed `company=` (Shop's company) when it declares
+that parameter, so it can return nothing where its provider does not serve. A search
+written without it is called as before.
+
 Shop calls the quote function with keyword arguments:
 
 | Argument | Value |
@@ -139,7 +163,7 @@ What Shop does with the options:
   charge equals the quote and refuses the order if not (Error Log "Shop shipping
   charge mismatch"). An `order_fields` key that is not a custom field refuses the quote. The Payment Request is made from the
   order, so it carries the same charge.
-- **The cart** shows the flat rate, as upstream. If a provider is installed and no
+- **The cart** shows the flat rate, as upstream. If a provider that serves the company is installed and no
   flat rate is set, it shows "Calculated at checkout" and a choice is required: an
   unset flat rate no longer means free delivery once a courier prices it.
 - The choice is recorded on the Shop Cart (`shipping_option`, `shipping_pickup_point`).

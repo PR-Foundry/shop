@@ -52,6 +52,7 @@ def provide_quotes(products, order_value, company, currency, price_list, address
 
 
 def search_points(query, lat, lng):
+	"""Written before ``company`` was passed: Shop must keep calling it (round 4)."""
 	return [{"code": "LK-1", "name": f"Locker near {query}", "address": "1 Test Road", "secret": "x"}]
 
 
@@ -500,6 +501,73 @@ class TestShippingRuleOption(_QuotesCase):
 		self.assertNotEqual(orders.shipping_label(order), "Free")
 
 
+class TestProviderServes(_QuotesCase):
+	"""framework#396 round 4: a provider may declare which companies it serves.
+
+	A provider that does not serve the Shop company is treated as absent, so a company
+	that does not use it behaves exactly like upstream Shop with no provider: the flat
+	rate, free when unset, no picker and no Error Log.
+	"""
+
+	def setUp(self):
+		super().setUp()
+		self._with_provider()
+
+	def _serves(self, answer: bool) -> list:
+		asked = []
+
+		def serves(company):
+			asked.append(company)
+			return answer
+
+		serves_patch = patch.object(provide_quotes, "serves", serves, create=True)
+		serves_patch.start()
+		self.addCleanup(serves_patch.stop)
+		return asked
+
+	def test_a_company_the_provider_does_not_serve_is_upstream_shop(self):
+		"""Mutations: count the hook as "a provider prices delivery" whatever serves()
+		says (the shop is blocked and logged); still call the provider's quotes; ignore
+		serves() in the cart's shipping figure."""
+		self._no_flat_rate()
+		asked = self._serves(False)
+		shopper = self._website_user()
+		cart = self._cart_as(shopper)
+
+		payload = cart_module.cart_payload(cart)
+		self.assertFalse(payload["shipping_pending"])
+		self.assertEqual(payload["formatted_shipping"], "Free")
+		quotes = checkout.get_shipping_options(address=ADDRESS)
+		self.assertFalse(quotes["providers"], "no picker, as on a site without the provider")
+		self.assertEqual([(o["key"], o["amount"]) for o in quotes["options"]], [(cart_module.FLAT_OPTION, 0)])
+		self.assertEqual(quotes["unavailable"], "")
+		order = frappe.get_doc("Sales Order", self._place(shopper)["sales_order"])
+		self.assertEqual(checkout.shipping_charged(order), 0)
+		self.assertEqual(order.grand_total, 2 * PRODUCT_RATE)
+
+		self.assertEqual(_provider["calls"], [], "a provider that does not serve is never asked to quote")
+		self.assertIn(self.company, asked)
+		self.assertEqual(self._logs(cart_module.NO_DELIVERY_TITLE), [])
+
+	def test_a_serving_provider_with_nothing_to_offer_still_blocks_and_logs_once(self):
+		"""The gap is real for a company the provider serves. Mutation: treat a provider
+		that serves but returns nothing as absent (free delivery instead of a courier)."""
+		self._no_flat_rate()
+		self._serves(True)
+		_provider["options"] = []
+		shopper = self._website_user()
+		self._cart_as(shopper)
+
+		quotes = checkout.get_shipping_options(address=ADDRESS)
+		self.assertTrue(quotes["providers"])
+		self.assertEqual(quotes["unavailable"], checkout.NO_DELIVERY)
+		with self.assertRaises(frappe.ValidationError) as refused:
+			self._place(shopper)
+		self.assertIn(checkout.NO_DELIVERY, str(refused.exception))
+		frappe.clear_messages()
+		self.assertEqual(len(self._logs(cart_module.NO_DELIVERY_TITLE)), 1)
+
+
 class TestPickupSearch(_QuotesCase):
 	def setUp(self):
 		super().setUp()
@@ -601,8 +669,28 @@ class TestAddressMatch(_QuotesCase):
 HOSTILE = '"><img src=x onerror=alert(1)>'
 
 
-def hostile_points(query, lat, lng):
+def hostile_points(query, lat, lng, company=None):
 	return [{"code": HOSTILE, "name": HOSTILE, "address": HOSTILE}]
+
+
+def company_points(query, lat, lng, company=None):
+	return [{"code": f"LK-{company}", "name": "Company locker", "address": ""}]
+
+
+class TestSearchCompany(_QuotesCase):
+	def test_the_search_is_told_the_company_when_it_asks(self):
+		"""Round 4 (R3-M2). Mutations: never pass company; always pass it (a provider
+		written before it, test_search_goes_to_the_options_provider_only, then breaks)."""
+		real = frappe.get_hooks
+
+		def get_hooks(hook=None, *args, **kwargs):
+			if hook == cart_module.PICKUP_SEARCH_HOOK:
+				return {LOCKER: ["shop.tests.test_shipping_quotes.company_points"]}
+			return real(hook, *args, **kwargs)
+
+		with patch("frappe.get_hooks", side_effect=get_hooks):
+			[row] = checkout.search_pickup_points(option=LOCKER, query="x")
+		self.assertEqual(row["code"], f"LK-{self.company}")
 
 
 class TestNoMarkupFromData(_QuotesCase):
