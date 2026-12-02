@@ -373,8 +373,9 @@ class TestCartExtraLines(CheckoutIdentityTestCase):
 
 	def test_the_cart_leaves_extra_lines_out_of_the_coupon(self):
 		"""Mutations: compute the coupon on subtotal + extra_total; take a coupon share
-		off the extra lines in the cart. The order side of the same rule is not tested
-		here: the order still spreads the coupon over the extra lines (review C1, open)."""
+		off the extra lines in the cart. The order side is in returnables'
+		test_shop_checkout (test_a_coupon_leaves_the_deposit_whole): it needs a registered
+		exempt item (framework#394)."""
 		from shop.api import discounts
 
 		discounts.save_coupon(

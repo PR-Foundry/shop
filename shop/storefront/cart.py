@@ -170,8 +170,9 @@ def cart_payload(cart) -> dict:
 				"formatted_amount": pricing.format_amount(amount),
 			}
 		)
-	# Extra lines (deposits) are left out of the coupon and the free-shipping test
-	# here. The order spreads the coupon over them (docs/hooks.md, review C1).
+	# Extra lines (deposits) are left out of the coupon and the free-shipping test,
+	# as on the order: ERPNext leaves rows registered with erpnext_discount_exempt_items
+	# out of the coupon spread and its Pricing Rules (framework#394, docs/hooks.md).
 	total = subtotal + extra_total - discount + shipping
 	return {
 		"items": items,

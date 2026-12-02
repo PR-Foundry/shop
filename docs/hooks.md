@@ -38,12 +38,14 @@ What Shop does with the lines:
 - `create_sales_order` appends them to the Sales Order exactly as returned (item, qty,
   rate). Shop prices nothing itself.
 - They never count towards free shipping, on the cart or the order.
-- The cart computes a coupon on the products alone. **Known gap
-  (PR-Foundry/framework#388, review C1):** the order books the coupon as a Grand Total
-  `discount_amount`, and ERPNext spreads that over every row, extra lines included. The
-  totals match, but part of the coupon lands on the extra line's `net_amount`. ERPNext
-  Pricing Rules can also re-price an extra line on the order (review C2). Neither is
-  fixed yet; do not rely on extra lines being undiscounted on the order.
+- A coupon is computed on the products alone in the cart. On the order it is booked as
+  a Grand Total `discount_amount`, and ERPNext spreads it over the other rows only when
+  the extra line's item is registered with ERPNext's `erpnext_discount_exempt_items`
+  hook (PR-Foundry erpnext fork patch, framework#394). The same hook keeps ERPNext
+  Pricing Rules off that row. returnables registers its deposit items, so a deposit is
+  never discounted on the cart or the order. **An extra line whose item is not
+  registered is discounted on the order**: register it, or the cart and the order
+  disagree on where the discount lands.
 
 Your app must compute the lines with the same code that charges them on the Sales
 Order, so the cart total equals the order total. If your app also reconciles its lines
