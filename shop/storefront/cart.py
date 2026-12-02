@@ -220,7 +220,7 @@ def extra_lines(cart) -> list[dict]:
 				price_list=settings.price_list,
 			)
 		except Exception:
-			_refuse_extra_lines(f"{path} failed", products)
+			_refuse_extra_lines(f"{path} failed", products, frappe.get_traceback())
 		for line in provided or []:
 			lines.append(_checked_extra_line(path, line, products))
 	return lines
@@ -241,7 +241,7 @@ def _checked_extra_line(path: str, line: dict, products: list[dict]) -> dict:
 	}
 
 
-def _refuse_extra_lines(what: str, products: list[dict]):
+def _refuse_extra_lines(what: str, products: list[dict], traceback: str = ""):
 	"""Log for the operator, refuse the shopper plainly.
 
 	A cart whose extra lines cannot be priced cannot show a true total, so it is
@@ -250,7 +250,11 @@ def _refuse_extra_lines(what: str, products: list[dict]):
 	shopper, who may be a guest, sees no internal names.
 	"""
 	codes = ", ".join(p["item_code"] for p in products)
-	frappe.log_error(title=EXTRA_LINE_REFUSED, message=f"{what}. Cart products: {codes}")
+	# ``message`` replaces frappe.log_error's own traceback, so carry the provider's here.
+	message = f"{what}. Cart products: {codes}"
+	if traceback:
+		message += f"\n\n{traceback}"
+	frappe.log_error(title=EXTRA_LINE_REFUSED, message=message)
 	frappe.throw(_("Your cart could not be priced. Please try again later."), title=_("Cart unavailable"))
 
 

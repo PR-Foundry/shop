@@ -394,7 +394,7 @@ class TestCartExtraLines(CheckoutIdentityTestCase):
 
 	def test_a_provider_that_raises_refuses_the_cart_plainly(self):
 		"""Mutations: let the provider's exception through unlogged (the operator cannot
-		find the product); name the hook to the shopper."""
+		find the product); name the hook to the shopper; drop the traceback."""
 		self.started = frappe.utils.now()
 		self.addCleanup(self._drop_refusal_logs)
 		cart = self._cart_as(self._website_user())
@@ -406,7 +406,9 @@ class TestCartExtraLines(CheckoutIdentityTestCase):
 		self.assertNotIn(EXTRA_HOOK_PATH, str(refused.exception))
 		logs = self._refusal_logs()
 		self.assertEqual(len(logs), 1)
-		self.assertIn(self.product, frappe.get_doc("Error Log", logs[0]).error)
+		error = frappe.get_doc("Error Log", logs[0]).error
+		self.assertIn(self.product, error)
+		self.assertIn("KeyError", error, "the provider's traceback is kept")
 
 	def test_a_malformed_extra_line_is_refused(self):
 		"""Mutation: accept the line unchecked (a missing rate books a 0.00 line and
