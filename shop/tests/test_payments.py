@@ -8,6 +8,20 @@ BUYER = {"email": "payer@example.com", "full_name": "Pay Er", "phone": "99999000
 ADDRESS = {"address_line1": "9 Gateway Rd", "city": "Bengaluru", "country": "India", "pincode": "560002"}
 
 
+def _gateway_account_for(company):
+	"""A Payment Gateway Account whose payment account belongs to the Shop's company.
+
+	Upstream took the first gateway account on the site. On a site with several companies
+	that can be another company's account, and since Payment Request settles through
+	ERPNext (PR-Foundry/framework#387) ERPNext rightly refuses to post this company's
+	payment to it, so the test failed for a reason that is not about Shop.
+	"""
+	for row in frappe.get_all("Payment Gateway Account", fields=["name", "payment_account"], order_by="name"):
+		if frappe.db.get_value("Account", row.payment_account, "company") == company:
+			return row.name
+	return None
+
+
 @uses_demo_data
 class TestPayments(IntegrationTestCase):
 	def setUp(self):
@@ -15,7 +29,7 @@ class TestPayments(IntegrationTestCase):
 		if hasattr(frappe.local, "request"):
 			del frappe.local.request
 		self.settings = frappe.get_doc("Shop Settings")
-		self.gateway_account = frappe.db.get_value("Payment Gateway Account", {}, "name")
+		self.gateway_account = _gateway_account_for(self.settings.company)
 
 	def test_gateway_order_creates_payment_request(self):
 		if not self.gateway_account:
