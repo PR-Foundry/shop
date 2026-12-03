@@ -1,87 +1,61 @@
-import json
+"""The store assistant's endpoints for the Shop page.
+
+The conversation, the model and the confirmations live in agent_commerce; these endpoints
+keep the names the page calls, check the caller manages the store, and delegate.
+"""
 
 import frappe
+from frappe import _
 
-from shop.agent.setup import AGENT_TITLE
 from shop.api import only_managers
+
+NOT_INSTALLED = "The assistant isn't installed on this site."
+
+
+def delegate(function: str, **kwargs):
+	"""Call ``agent_commerce.api.<function>``, or say the assistant is missing."""
+	if "agent_commerce" not in frappe.get_installed_apps():
+		frappe.throw(_(NOT_INSTALLED))
+	return frappe.get_attr(f"agent_commerce.api.{function}")(**kwargs)
 
 
 @frappe.whitelist(methods=["POST"])
 def send(message: str, session: str | None = None) -> dict:
-	"""Ask the store assistant to do something. Returns the run, which may pause for confirmation."""
+	"""Ask the store assistant to do something. Changes it proposes wait for approval."""
 	only_managers()
-	from flow.api.api import start_run
-
-	run = start_run(input=message, agent=AGENT_TITLE, session=session)
-	return decorate(run)
+	return delegate("send", message=message, conversation=session)
 
 
 @frappe.whitelist(methods=["POST"])
-def answer(run: str, answers: dict) -> dict:
-	"""Reply to a paused run, for example confirming a change the assistant proposed."""
+def approve(action: str) -> dict:
+	"""Approve one change the assistant proposed."""
 	only_managers()
-	from flow.api.api import resume_run
-
-	return decorate(resume_run(run_name=run, answers=answers))
+	return delegate("approve", action=action)
 
 
 @frappe.whitelist(methods=["POST"])
-def stop(run: str) -> dict:
+def reject(action: str) -> dict:
+	"""Reject one change the assistant proposed."""
 	only_managers()
-	from flow.api.api import stop_run
-
-	return stop_run(run_name=run)
+	return delegate("reject", action=action)
 
 
-def decorate(run: dict) -> dict:
-	run["messages"] = transcript(run.get("session"))
-	return run
+@frappe.whitelist(methods=["POST"])
+def approve_all(batch: str) -> dict:
+	"""Approve every change still waiting in one batch."""
+	only_managers()
+	return delegate("approve_all", batch=batch)
 
 
 @frappe.whitelist()
 def get_session(session: str) -> dict:
+	"""One of the caller's assistant conversations, with its messages and actions."""
 	only_managers()
-	return {"session": session, "messages": transcript(session)}
-
-
-def transcript(session: str | None) -> list[dict]:
-	if not session:
-		return []
-	rows = frappe.get_all(
-		"Flow Session Message",
-		filters={"parent": session},
-		fields=["role", "content", "tool_calls", "run"],
-		order_by="idx",
-	)
-	messages = []
-	for row in rows:
-		# the system turn carries the agent's instructions and is not part of the conversation
-		if row.role in ("tool", "system"):
-			continue
-		calls = tool_names(row.tool_calls)
-		if not (row.content or calls):
-			continue
-		messages.append({"role": row.role, "content": row.content, "tools": calls})
-	return messages
-
-
-def tool_names(raw: str | None) -> list[str]:
-	if not raw:
-		return []
-	try:
-		calls = json.loads(raw)
-	except ValueError:
-		return []
-	return [call.get("function", {}).get("name") for call in calls if call.get("function")]
+	return delegate("get_conversation", conversation=session)
 
 
 @frappe.whitelist()
-def list_sessions(limit: int = 20) -> list[dict]:
+def list_sessions() -> list[dict]:
+	"""The caller's assistant conversations, newest first."""
 	only_managers()
-	return frappe.get_all(
-		"Flow Session",
-		filters={"owner": frappe.session.user},
-		fields=["name", "title", "modified"],
-		order_by="modified desc",
-		limit=limit,
-	)
+	return delegate("list_conversations")

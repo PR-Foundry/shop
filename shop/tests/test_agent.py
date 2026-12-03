@@ -1,47 +1,154 @@
+import re
+from pathlib import Path
+from unittest.mock import patch
+
 import frappe
 from frappe.tests import IntegrationTestCase
 
+from shop.agent import chat, tools
 from shop.agent import setup as agent_setup
-from shop.agent import tools
 from shop.tests.demo_data import uses_demo_data
+
+SHOP_ROOT = Path(__file__).resolve().parents[1]
+MUST_WRITE = {
+	"add_product",
+	"update_product",
+	"add_product_with_options",
+	"update_variant",
+	"set_stock",
+	"mark_order_paid",
+	"fulfill_order",
+	"cancel_order",
+	"delete_review",
+	"create_discount",
+	"set_discount_enabled",
+	"update_store_settings",
+	"load_sample_catalog",
+	"send_to_fulfillment",
+	"record_shipment",
+}
+
+
+def tool_source() -> str:
+	return (SHOP_ROOT / "agent" / "tools.py").read_text()
+
+
+def decorator_calls() -> dict[str, str]:
+	"""Each tool's decorator line, by function name, read from the source."""
+	found = {}
+	lines = tool_source().splitlines()
+	for index, line in enumerate(lines):
+		if line.startswith("@agent_tool("):
+			found[re.match(r"def (\w+)", lines[index + 1]).group(1)] = line
+	return found
+
+
+def tool_names() -> list[str]:
+	return re.findall(r"^def ([a-z]\w*)", tool_source(), re.M)
 
 
 @uses_demo_data
 class TestAgentTools(IntegrationTestCase):
-	def test_every_tool_is_registered_with_flow(self):
-		if "flow" not in frappe.get_installed_apps():
-			self.skipTest("flow is not installed")
-		agent_setup.sync()
-		from flow import Tool
+	def test_no_flow_import_anywhere(self):
+		hits = [
+			f"{path}: {line.strip()}"
+			for path in SHOP_ROOT.rglob("*.py")
+			if path != Path(__file__)
+			for line in path.read_text().splitlines()
+			if re.match(r"\s*(from flow\b|import flow\b)", line)
+		]
+		self.assertEqual(hits, [])
 
-		expected = {value.name for value in vars(tools).values() if isinstance(value, Tool)}
-		self.assertGreaterEqual(len(expected), 20)
-		for name in expected:
-			self.assertTrue(frappe.db.exists("Flow Tool", name), f"{name} not registered")
-			self.assertEqual(frappe.db.get_value("Flow Tool", name, "import_path"), f"shop.agent.tools.{name}")
+	def test_tools_register_with_agent_commerce(self):
+		if "agent_commerce" not in frappe.get_installed_apps():
+			self.skipTest("agent_commerce is not installed")
+		from agent_commerce import registry
 
-	def test_write_tools_require_confirmation(self):
-		from flow import Tool
-
-		must_confirm = {
-			"add_product",
-			"update_product",
-			"add_product_with_options",
-			"update_variant",
-			"set_stock",
-			"mark_order_paid",
-			"fulfill_order",
-			"cancel_order",
-			"delete_review",
-			"create_discount",
-			"set_discount_enabled",
-			"update_store_settings",
-			"load_sample_catalog",
+		registry.load_tools()
+		ours = {
+			name: spec for name, spec in registry.REGISTRY.items() if spec.fn.__module__ == "shop.agent.tools"
 		}
-		for name in must_confirm:
-			tool = getattr(tools, name)
-			self.assertIsInstance(tool, Tool)
-			self.assertTrue(tool.requires_confirmation, f"{name} should ask before running")
+		self.assertEqual(len(ours), 32)
+		self.assertEqual(set(ours), set(tool_names()))
+
+	def test_every_write_tool_is_staff_only_and_titled(self):
+		decorators = decorator_calls()
+		self.assertEqual(set(decorators), set(tool_names()))
+		writes = {name for name, call in decorators.items() if "writes=True" in call}
+		self.assertEqual(writes, MUST_WRITE)
+		for name, call in decorators.items():
+			self.assertIn('audiences={"staff"}', call, f"{name} must be for staff only")
+			if name in writes:
+				self.assertRegex(call, r'title="[^"]{3,}"', f"{name} needs a plain title")
+
+	def test_tools_call_shop_api_only(self):
+		source = (SHOP_ROOT / "agent" / "tools.py").read_text()
+		for forbidden in (".save(", ".insert(", "frappe.db.set_value", "frappe.db.sql"):
+			self.assertNotIn(forbidden, source)
+
+	def test_status_when_agent_commerce_absent(self):
+		without = [app for app in frappe.get_installed_apps() if app != "agent_commerce"]
+		with patch("frappe.get_installed_apps", return_value=without):
+			status = agent_setup.get_agent_status()
+		self.assertEqual(status, {"installed": False, "ready": False, "reason": "not_installed"})
+
+	def test_chat_endpoints_say_so_when_agent_commerce_absent(self):
+		without = [app for app in frappe.get_installed_apps() if app != "agent_commerce"]
+		calls = {
+			"send": ("hello",),
+			"approve": ("A",),
+			"reject": ("A",),
+			"approve_all": ("B",),
+			"get_session": ("C",),
+			"list_sessions": (),
+		}
+		with patch("frappe.get_installed_apps", return_value=without):
+			for name, args in calls.items():
+				with self.assertRaises(frappe.ValidationError, msg=name) as caught:
+					getattr(chat, name)(*args)
+				self.assertIn("isn't installed", str(caught.exception))
+
+	def test_chat_endpoints_check_manager_first(self):
+		calls = {
+			"send": ("hello",),
+			"approve": ("A",),
+			"reject": ("A",),
+			"approve_all": ("B",),
+			"get_session": ("C",),
+			"list_sessions": (),
+		}
+		with (
+			patch("shop.agent.chat.only_managers", side_effect=frappe.PermissionError),
+			patch("shop.agent.chat.delegate") as delegate,
+		):
+			for name, args in calls.items():
+				with self.assertRaises(frappe.PermissionError, msg=name):
+					getattr(chat, name)(*args)
+		delegate.assert_not_called()
+
+	def test_chat_endpoints_delegate_with_the_pages_names(self):
+		expected = {
+			"send": ("send", {"message": "hi", "conversation": "S"}),
+			"approve": ("approve", {"action": "A"}),
+			"reject": ("reject", {"action": "A"}),
+			"approve_all": ("approve_all", {"batch": "B"}),
+			"get_session": ("get_conversation", {"conversation": "S"}),
+			"list_sessions": ("list_conversations", {}),
+		}
+		args = {
+			"send": ("hi", "S"),
+			"approve": ("A",),
+			"reject": ("A",),
+			"approve_all": ("B",),
+			"get_session": ("S",),
+			"list_sessions": (),
+		}
+		for name, (target, kwargs) in expected.items():
+			with patch("shop.agent.chat.only_managers"), patch("shop.agent.chat.delegate") as delegate:
+				getattr(chat, name)(*args[name])
+			delegate.assert_called_once_with(target, **kwargs)
+		self.assertFalse(hasattr(chat, "answer"))
+		self.assertFalse(hasattr(chat, "stop"))
 
 	def test_read_tools_return_live_data(self):
 		overview = tools.store_overview()
@@ -69,11 +176,3 @@ class TestAgentTools(IntegrationTestCase):
 		self.assertEqual(after["compare_at_price"], before["compare_at_price"])
 		self.assertEqual(len(after["images"]), len(before["images"]))
 		tools.update_product(product="ceramic-mug", short_description=before["short_description"])
-
-	def test_agent_status_reports_readiness(self):
-		if "flow" not in frappe.get_installed_apps():
-			self.skipTest("flow is not installed")
-		status = agent_setup.get_agent_status()
-		self.assertIn("ready", status)
-		if not status["ready"]:
-			self.assertIn(status["reason"], ("no_model", "not_installed"))
