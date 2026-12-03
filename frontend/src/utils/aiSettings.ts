@@ -23,6 +23,8 @@ export interface AiSettings {
 	fallback_api_key_set: boolean
 	providers: string[]
 	tones: string[]
+	/** Provider -> the model ids with a price on file: the only ones the daily cap can count. */
+	priced_models?: Record<string, string[]>
 }
 
 export interface AiSpend {
@@ -39,7 +41,7 @@ export interface AiForm {
 	fallback_provider: string
 	fallback_model: string
 	daily_cost_cap_usd: number
-	daily_message_limit_per_user: number
+	daily_message_limit_per_user: number | ''
 	max_response_tokens: number
 	brand_name: string
 	brand_style: string
@@ -111,6 +113,17 @@ export function budgetProblem(form: AiForm): string | null {
 		: 'The daily cost cap must be above 0. A cap is always on.'
 }
 
+/**
+ * An emptied or negative message limit: the server would read it as 0, "no limit", which the
+ * field says only 0 means.
+ */
+export function limitProblem(form: AiForm): string | null {
+	const limit = form.daily_message_limit_per_user
+	return limit === '' || !Number.isInteger(Number(limit)) || Number(limit) < 0
+		? 'Enter 0 or more messages a day. 0 means no limit.'
+		: null
+}
+
 export function toneProblem(form: AiForm): string | null {
 	return form.tone_of_voice === CUSTOM_TONE && !form.tone_notes.trim()
 		? 'A Custom tone of voice needs tone notes.'
@@ -118,7 +131,7 @@ export function toneProblem(form: AiForm): string | null {
 }
 
 export function formProblem(form: AiForm): string | null {
-	return budgetProblem(form) || toneProblem(form)
+	return budgetProblem(form) || limitProblem(form) || toneProblem(form)
 }
 
 export function formatUsd(value: number): string {
@@ -147,11 +160,17 @@ export function serverMessage(error: unknown, fallback: string): string {
  * request's params to the console when a response carries debug output, and these params can
  * hold an API key. Errors come back shaped like frappe-ui's (`messages`, `status`).
  */
+export interface AiSaveResult {
+	settings: AiSettings
+	/** Warnings the server raised on a successful save (a banned term in the brand voice). */
+	notices: string[]
+}
+
 export async function saveAiSettings(
 	values: AiForm,
 	apiKey: string | undefined,
 	fallbackApiKey: string | undefined,
-): Promise<AiSettings> {
+): Promise<AiSaveResult> {
 	const body: Record<string, unknown> = { values }
 	if (apiKey !== undefined) body.api_key = apiKey
 	if (fallbackApiKey !== undefined) body.fallback_api_key = fallbackApiKey
@@ -169,11 +188,15 @@ export async function saveAiSettings(
 		body: JSON.stringify(body),
 	})
 	const payload = await response.json().catch(() => ({}))
-	if (response.ok) return payload.message as AiSettings
+	// An OK response without the settings object (a proxy page, say) is not a save.
+	const saved = payload?.message
+	if (response.ok && saved && typeof saved === 'object' && !Array.isArray(saved)) {
+		return { settings: saved as AiSettings, notices: serverMessages(payload) }
+	}
 
 	const error = new Error('Could not save the AI assistant settings') as FrappeError
 	error.status = response.status
-	error.messages = serverMessages(payload)
+	error.messages = response.ok ? [] : serverMessages(payload)
 	throw error
 }
 

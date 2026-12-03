@@ -45,7 +45,7 @@ const copy = computed(() => notReadyCopy(props.reason))
 
 // The key and the on switch live in the shop's own Settings → AI assistant, open to whoever
 // can_configure (agent_commerce's settings gate); anyone else is sent to a shop manager instead.
-const fixedInSettings = computed(() => !!props.reason && props.reason in ASK_A_MANAGER)
+const fixedInSettings = computed(() => !!props.reason && Object.hasOwn(ASK_A_MANAGER, props.reason))
 const showSettings = computed(() => fixedInSettings.value && props.canConfigure)
 
 const text = computed(() =>

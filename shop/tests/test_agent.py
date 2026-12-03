@@ -313,6 +313,8 @@ class TestAgentTools(IntegrationTestCase):
 		shop_tools()
 		user = "agent-ai-settings-staff@example.test"
 		frappe.set_user("Administrator")
+		# A row left by an earlier run that committed would make the insert collide.
+		_purge_user(user)
 		frappe.get_doc(
 			{
 				"doctype": "User",
@@ -336,9 +338,7 @@ class TestAgentTools(IntegrationTestCase):
 		finally:
 			# No rollback: the class's demo data is uncommitted and a rollback would wipe it.
 			frappe.set_user("Administrator")
-			for contact in frappe.get_all("Contact", filters={"email_id": user}, pluck="name"):
-				frappe.delete_doc("Contact", contact, force=True, ignore_permissions=True)
-			frappe.delete_doc("User", user, force=True, ignore_permissions=True)
+			_purge_user(user)
 		self.assertEqual(frappe.get_doc("Agent Commerce Settings").model, before)
 
 	def test_read_tools_return_live_data(self):
@@ -370,3 +370,17 @@ class TestAgentTools(IntegrationTestCase):
 		self.assertEqual(after["compare_at_price"], before["compare_at_price"])
 		self.assertEqual(len(after["images"]), len(before["images"]))
 		tools.update_product(product="ceramic-mug", short_description=before["short_description"])
+
+
+def _purge_user(email):
+	"""Delete a test user with the rows its insert made (Contact, Drive and Notification Settings).
+
+	Without a rollback, unlike test_agent_status._delete_user: this class's demo data is uncommitted.
+	"""
+	for contact in frappe.get_all("Contact", filters={"email_id": email}, pluck="name"):
+		frappe.delete_doc("Contact", contact, force=True, ignore_permissions=True)
+	if frappe.db.exists("User", email):
+		frappe.delete_doc("User", email, force=True, ignore_permissions=True)
+	for doctype in ("Drive Settings", "Notification Settings"):
+		if frappe.db.table_exists(doctype) and frappe.db.exists(doctype, email):
+			frappe.delete_doc(doctype, email, force=True, ignore_permissions=True)

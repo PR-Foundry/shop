@@ -104,7 +104,12 @@ export function notReadyCopy(reason?: string | null): { title: string; text: str
 		case 'no_tool_provider':
 			return {
 				title: "The configured AI provider can't use tools",
-				text: 'The assistant needs a provider that can look things up and propose changes. Ask an administrator to choose another provider.',
+				text: 'The assistant needs a provider that can look things up and propose changes. Choose another provider under Settings → AI assistant.',
+			}
+		case 'unpriced_model':
+			return {
+				title: 'Choose a listed AI model',
+				text: "The chosen AI model has no price on file, so the daily cap can't be enforced. Choose a listed model under Settings → AI assistant.",
 			}
 		default:
 			return {
@@ -121,6 +126,8 @@ export function notReadyCopy(reason?: string | null): { title: string; text: str
 export const ASK_A_MANAGER: Record<string, string> = {
 	no_key: 'Ask a shop manager to add an API key under Settings → AI assistant.',
 	disabled: 'Ask a shop manager to turn it on.',
+	no_tool_provider: 'Ask a shop manager to choose another AI provider.',
+	unpriced_model: 'Ask a shop manager to choose a listed AI model.',
 }
 
 /** `item_code` becomes "Item code". */

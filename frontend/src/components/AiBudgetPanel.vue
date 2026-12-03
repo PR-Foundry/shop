@@ -23,6 +23,7 @@
 				type="number"
 				label="Messages per person a day"
 				description="0 means no limit."
+				:error="limitError"
 				min="0"
 				step="1"
 			/>
@@ -42,9 +43,10 @@
 import { computed } from 'vue'
 import { FormControl } from 'frappe-ui'
 
-import { type AiForm, budgetProblem } from '@/utils/aiSettings'
+import { type AiForm, budgetProblem, limitProblem } from '@/utils/aiSettings'
 
 const form = defineModel<AiForm>('form', { required: true })
 
 const capError = computed(() => budgetProblem(form.value) || undefined)
+const limitError = computed(() => limitProblem(form.value) || undefined)
 </script>

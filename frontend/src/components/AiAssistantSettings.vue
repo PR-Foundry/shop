@@ -1,6 +1,6 @@
 <template>
 	<CatalogSection
-		v-if="visible"
+		v-if="visible || statusFailed"
 		id="ai-assistant"
 		ref="section"
 		class="scroll-mt-6"
@@ -8,7 +8,17 @@
 		description="The shop's own AI account, what it may spend each day, and how it speaks."
 		data-shop="ai-settings"
 	>
+		<!-- The status read failed for a reason other than a refusal: say so, with a retry,
+		rather than leaving the section silently missing. -->
 		<CatalogListState
+			v-if="statusFailed"
+			:error="status.error"
+			empty-title=""
+			data-shop="ai-status-error"
+			@retry="status.reload()"
+		/>
+		<CatalogListState
+			v-else
 			:loading="settings.loading && !settings.data"
 			:error="settings.data ? null : settings.error"
 			empty-title=""
@@ -58,6 +68,14 @@
 				>
 					{{ saveError }}
 				</p>
+				<div
+					v-else-if="notices.length"
+					class="min-w-0 flex-1 space-y-1 text-p-sm text-ink-amber-7"
+					role="status"
+					data-shop="ai-settings-notice"
+				>
+					<p v-for="notice in notices" :key="notice">{{ notice }}</p>
+				</div>
 			</div>
 		</template>
 	</CatalogSection>
@@ -95,6 +113,8 @@ const apiKey = ref(untouchedKey())
 const fallbackApiKey = ref(untouchedKey())
 const saving = ref(false)
 const saveError = ref('')
+// Warnings from the last successful save (a banned term in the brand voice); saved all the same.
+const notices = ref<string[]>([])
 const attempted = ref(false)
 // A refusal (not a manager, or agent_commerce gone) hides the section rather than showing an error.
 const refused = ref(false)
@@ -115,6 +135,10 @@ const spend = createResource({ url: 'shop.agent.chat.ai_spend' })
 
 const visible = computed(
 	() => !refused.value && !!status.data?.installed && !!status.data?.can_configure,
+)
+
+const statusFailed = computed(
+	() => !status.loading && !!status.error && !isRefusal(status.error as { status?: number }),
 )
 
 watch(
@@ -158,6 +182,7 @@ async function save() {
 	if (!form.value) return
 	attempted.value = true
 	saveError.value = ''
+	notices.value = []
 	const problem = formProblem(form.value)
 	if (problem) {
 		saveError.value = problem
@@ -165,12 +190,13 @@ async function save() {
 	}
 	saving.value = true
 	try {
-		const saved = await saveAiSettings(
+		const { settings: saved, notices: warnings } = await saveAiSettings(
 			form.value,
 			keyToSend(apiKey.value),
 			keyToSend(fallbackApiKey.value),
 		)
 		settings.setData(saved)
+		notices.value = warnings
 		attempted.value = false
 		spend.reload()
 		toast.success('AI assistant settings saved')

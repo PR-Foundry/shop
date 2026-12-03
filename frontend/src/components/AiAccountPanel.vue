@@ -20,13 +20,24 @@
 				label="Provider"
 				:options="providerOptions"
 			/>
-			<FormControl v-model="form.model" label="Model" />
+			<FormControl
+				v-model="form.model"
+				label="Model"
+				list="ai-models-main"
+				autocomplete="off"
+				description="Pick a listed model: the daily cap can only count those."
+				data-shop="ai-model"
+			/>
+			<datalist id="ai-models-main">
+				<option v-for="model in modelsFor(form.provider)" :key="model" :value="model" />
+			</datalist>
 		</div>
 		<AiKeyField
 			v-model="apiKey"
 			name="main"
 			label="API key"
 			:is-set="saved.api_key_set"
+			:saved-provider="saved.provider"
 			:needs-key-for="keyNeededFor(saved.provider, form.provider, apiKey)"
 		/>
 
@@ -48,8 +59,18 @@
 				<FormControl
 					v-model="form.fallback_model"
 					label="Backup model"
+					list="ai-models-fallback"
+					autocomplete="off"
 					:disabled="!form.fallback_provider"
+					data-shop="ai-fallback-model"
 				/>
+				<datalist id="ai-models-fallback">
+					<option
+						v-for="model in modelsFor(form.fallback_provider)"
+						:key="model"
+						:value="model"
+					/>
+				</datalist>
 			</div>
 			<AiKeyField
 				v-if="form.fallback_provider || saved.fallback_api_key_set"
@@ -57,6 +78,7 @@
 				name="fallback"
 				label="Backup API key"
 				:is-set="saved.fallback_api_key_set"
+				:saved-provider="saved.fallback_provider"
 				:needs-key-for="
 					keyNeededFor(saved.fallback_provider, form.fallback_provider, fallbackApiKey)
 				"
@@ -96,6 +118,11 @@ watch(
 		if (!provider && !props.saved.fallback_api_key_set) fallbackApiKey.value = untouchedKey()
 	},
 )
+
+/** Suggestions for a model field: the models priced for that provider. */
+function modelsFor(provider: string): string[] {
+	return (provider && props.saved.priced_models?.[provider]) || []
+}
 
 const fallbackOptions = computed(() => [
 	{ label: 'No backup', value: '' },

@@ -11,7 +11,10 @@
 				v-model="edit.value"
 				type="password"
 				class="min-w-0 flex-1"
-				autocomplete="new-password"
+				autocomplete="off"
+				data-1p-ignore
+				data-lpignore="true"
+				data-bwignore
 				:placeholder="isSet ? 'Paste the new key' : 'Paste the key'"
 				:aria-label="label"
 				:aria-describedby="needsKeyFor ? hintId : undefined"
@@ -26,7 +29,10 @@
 				:class="statusTone"
 				data-shop="ai-key-status"
 			>
-				<LucideCircleCheck v-if="edit.mode === 'keep' && isSet" class="size-4 shrink-0" />
+				<LucideCircleCheck
+					v-if="edit.mode === 'keep' && isSet && !needsKeyFor"
+					class="size-4 shrink-0"
+				/>
 				<LucideCircleDashed v-else class="size-4 shrink-0" />
 				{{ statusText }}
 			</span>
@@ -83,6 +89,8 @@ const props = defineProps<{
 	isSet: boolean
 	/** The provider a new key is needed for, when the provider changed; else null. */
 	needsKeyFor?: string | null
+	/** The provider the stored key was saved for. */
+	savedProvider?: string | null
 }>()
 
 const edit = defineModel<KeyEdit>({ required: true })
@@ -93,11 +101,18 @@ const hintId = computed(() => `ai-key-hint-${props.name}`)
 
 const statusText = computed(() => {
 	if (edit.value.mode === 'remove') return 'The key will be removed when you save'
+	// After a provider change the stored key belongs to the old vendor and will be refused.
+	if (props.isSet && props.needsKeyFor) {
+		return props.savedProvider
+			? `Key saved for ${props.savedProvider}`
+			: 'Key saved for the old provider'
+	}
 	return props.isSet ? 'Key saved' : 'No key'
 })
 
 const statusTone = computed(() => {
 	if (edit.value.mode === 'remove') return 'text-ink-red-7'
+	if (props.isSet && props.needsKeyFor) return 'text-ink-gray-6'
 	return props.isSet ? 'text-ink-green-7' : 'text-ink-gray-6'
 })
 
