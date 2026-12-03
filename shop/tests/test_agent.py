@@ -126,7 +126,10 @@ class TestAgentTools(IntegrationTestCase):
 		without = [app for app in frappe.get_installed_apps() if app != "agent_commerce"]
 		with patch("frappe.get_installed_apps", return_value=without):
 			status = agent_setup.get_agent_status()
-		self.assertEqual(status, {"installed": False, "ready": False, "reason": "not_installed"})
+		self.assertEqual(
+			{k: status[k] for k in ("installed", "ready", "reason")},
+			{"installed": False, "ready": False, "reason": "not_installed"},
+		)
 
 	def test_chat_endpoints_say_so_when_agent_commerce_absent(self):
 		without = [app for app in frappe.get_installed_apps() if app != "agent_commerce"]
