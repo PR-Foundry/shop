@@ -48,7 +48,12 @@ def product_details(product: str) -> dict:
 	return products_api.get_product(product)
 
 
-@agent_tool(audiences={"staff"}, writes=True, title="Add a product")
+@agent_tool(
+	audiences={"staff"},
+	writes=True,
+	title="Add a product",
+	text_params=("product_name", "short_description", "description"),
+)
 def add_product(
 	product_name: str,
 	price: float,
@@ -72,7 +77,12 @@ def add_product(
 	)
 
 
-@agent_tool(audiences={"staff"}, writes=True, title="Change a product")
+@agent_tool(
+	audiences={"staff"},
+	writes=True,
+	title="Change a product",
+	text_params=("product_name", "short_description", "description", "highlights"),
+)
 def update_product(
 	product: str,
 	product_name: str | None = None,
@@ -101,7 +111,12 @@ def update_product(
 	return products_api.save_product(payload)
 
 
-@agent_tool(audiences={"staff"}, writes=True, title="Add a product with options")
+@agent_tool(
+	audiences={"staff"},
+	writes=True,
+	title="Add a product with options",
+	text_params=("product_name", "options"),
+)
 def add_product_with_options(
 	product_name: str, options: list[dict], price: float, opening_stock: float = 0
 ) -> dict:
@@ -244,7 +259,7 @@ def store_settings() -> dict:
 	return settings_api.get_settings()
 
 
-@agent_tool(audiences={"staff"}, writes=True, title="Change store settings")
+@agent_tool(audiences={"staff"}, writes=True, title="Change store settings", text_params=("store_name",))
 def update_store_settings(
 	store_name: str | None = None,
 	enable_cod: bool | None = None,
@@ -320,7 +335,7 @@ def send_to_fulfillment(order: str, provider: str | None = None) -> dict:
 	return service.summary(service.send(order, provider))
 
 
-@agent_tool(audiences={"staff"}, writes=True, title="Record a shipment")
+@agent_tool(audiences={"staff"}, writes=True, title="Record a shipment", text_params=("carrier",))
 def record_shipment(order: str, carrier: str | None = None, tracking_number: str | None = None) -> dict:
 	"""Mark an order you packed yourself as shipped, with optional tracking details."""
 	from shop.api.fulfillment import mark_shipped

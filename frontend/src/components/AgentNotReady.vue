@@ -15,16 +15,16 @@
 			<h1 class="mt-4 text-balance text-lg font-semibold text-ink-gray-9">
 				{{ copy.title }}
 			</h1>
-			<p class="mt-2 text-base leading-6 text-ink-gray-6">{{ copy.text }}</p>
+			<p class="mt-2 text-base leading-6 text-ink-gray-6">{{ text }}</p>
 			<Button
 				v-if="showSettings"
 				class="mt-5"
 				variant="solid"
-				link="/app/support-bot-settings"
+				:route="{ name: 'Settings', hash: '#ai-assistant' }"
 				data-shop="agent-settings-link"
 			>
-				<template #suffix><LucideExternalLink class="size-4" /></template>
-				Open Support Bot Settings
+				<template #suffix><LucideArrowRight class="size-4" /></template>
+				Open AI assistant settings
 			</Button>
 		</div>
 	</div>
@@ -34,15 +34,23 @@
 import { computed } from 'vue'
 import { Button } from 'frappe-ui'
 
-import LucideExternalLink from '~icons/lucide/external-link'
+import LucideArrowRight from '~icons/lucide/arrow-right'
 import LucideSparkles from '~icons/lucide/sparkles'
 
-import { notReadyCopy } from '@/utils/assistant'
+import { ASK_A_MANAGER, notReadyCopy } from '@/utils/assistant'
 
 const props = defineProps<{ reason?: string | null; canConfigure?: boolean }>()
 
 const copy = computed(() => notReadyCopy(props.reason))
 
-// The key lives in Support Bot Settings, a Desk form only a System Manager can open.
-const showSettings = computed(() => props.reason === 'no_key' && props.canConfigure)
+// The key and the on switch live in the shop's own Settings → AI assistant, open to whoever
+// can_configure (agent_commerce's settings gate); anyone else is sent to a shop manager instead.
+const fixedInSettings = computed(() => !!props.reason && Object.hasOwn(ASK_A_MANAGER, props.reason))
+const showSettings = computed(() => fixedInSettings.value && props.canConfigure)
+
+const text = computed(() =>
+	fixedInSettings.value && !props.canConfigure
+		? ASK_A_MANAGER[props.reason as string]
+		: copy.value.text,
+)
 </script>
