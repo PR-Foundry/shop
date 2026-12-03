@@ -54,5 +54,8 @@ scheduler_events = {
 
 before_tests = "shop.install.before_tests"
 
+# Imported only by agent_commerce, which registers these as the store assistant's tools.
+agent_commerce_tools = ["shop.agent.tools"]
+
 export_python_type_annotations = True
 require_type_annotated_api_methods = True

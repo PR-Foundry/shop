@@ -5,7 +5,7 @@ assistant can only do what a Shop Manager could do by hand.
 """
 
 import frappe
-from flow import tool
+from agent_commerce.registry import agent_tool
 
 from shop.api import analytics, carts, customers, discounts, inventory
 from shop.api import orders as orders_api
@@ -15,7 +15,7 @@ from shop.api import settings as settings_api
 from shop.api import variants as variants_api
 
 
-@tool
+@agent_tool(audiences={"staff"})
 def store_overview() -> dict:
 	"""Sales and store health: revenue, orders, average order value, conversion,
 	top products, plus counts of unfulfilled orders, low stock items and open carts."""
@@ -28,21 +28,21 @@ def _dashboard() -> dict:
 	return get_dashboard()
 
 
-@tool
+@agent_tool(audiences={"staff"})
 def list_products(search: str | None = None, status: str | None = None) -> dict:
 	"""List storefront products with price, stock and publish state.
 	status can be "published" or "draft"."""
 	return products_api.get_products(search=search, status=status, limit=50)
 
 
-@tool
+@agent_tool(audiences={"staff"})
 def product_details(product: str) -> dict:
 	"""Everything about one product, including images, pricing, highlights and variants.
 	Pass the product slug, for example "ceramic-mug"."""
 	return products_api.get_product(product)
 
 
-@tool(requires_confirmation=True)
+@agent_tool(audiences={"staff"}, writes=True, title="Add a product")
 def add_product(
 	product_name: str,
 	price: float,
@@ -66,7 +66,7 @@ def add_product(
 	)
 
 
-@tool(requires_confirmation=True)
+@agent_tool(audiences={"staff"}, writes=True, title="Change a product")
 def update_product(
 	product: str,
 	product_name: str | None = None,
@@ -95,7 +95,7 @@ def update_product(
 	return products_api.save_product(payload)
 
 
-@tool(requires_confirmation=True)
+@agent_tool(audiences={"staff"}, writes=True, title="Add a product with options")
 def add_product_with_options(
 	product_name: str, options: list[dict], price: float, opening_stock: float = 0
 ) -> dict:
@@ -106,13 +106,13 @@ def add_product_with_options(
 	)
 
 
-@tool
+@agent_tool(audiences={"staff"})
 def list_variants(product: str) -> dict:
 	"""Variants of a product with their price, stock and availability."""
 	return variants_api.get_variants(product)
 
 
-@tool(requires_confirmation=True)
+@agent_tool(audiences={"staff"}, writes=True, title="Change a product option")
 def update_variant(
 	item_code: str, price: float | None = None, stock: float | None = None, available: bool | None = None
 ) -> dict:
@@ -121,86 +121,86 @@ def update_variant(
 	return variants_api.update_variant(item_code, price=price, stock=stock, disabled=disabled)
 
 
-@tool
+@agent_tool(audiences={"staff"})
 def stock_levels(search: str | None = None, low_only: bool = False) -> dict:
 	"""Current stock for every sellable item, with low stock flagged."""
 	return inventory.get_inventory(search=search, low_only=low_only, limit=100)
 
 
-@tool(requires_confirmation=True)
+@agent_tool(audiences={"staff"}, writes=True, title="Set stock")
 def set_stock(item_code: str, qty: float) -> dict:
 	"""Set an item's stock to an exact quantity."""
 	return inventory.set_stock(item_code, qty)
 
 
-@tool
+@agent_tool(audiences={"staff"})
 def list_orders(status: str | None = None, payment: str | None = None, search: str | None = None) -> dict:
 	"""Recent orders with payment and fulfillment state. payment is "Paid" or "Unpaid"."""
 	return orders_api.get_orders(status=status, payment=payment, search=search, limit=50)
 
 
-@tool
+@agent_tool(audiences={"staff"})
 def order_details(order: str) -> dict:
 	"""One order in full: items, totals, customer, address and activity timeline."""
 	return orders_api.get_order(order)
 
 
-@tool(requires_confirmation=True)
+@agent_tool(audiences={"staff"}, writes=True, title="Mark an order paid")
 def mark_order_paid(order: str) -> dict:
 	"""Record payment against an order."""
 	return orders_api.mark_paid(order)
 
 
-@tool(requires_confirmation=True)
+@agent_tool(audiences={"staff"}, writes=True, title="Fulfil an order")
 def fulfill_order(order: str) -> dict:
 	"""Ship an order, which files the delivery and reduces stock."""
 	return orders_api.fulfill(order)
 
 
-@tool(requires_confirmation=True)
+@agent_tool(audiences={"staff"}, writes=True, title="Cancel an order")
 def cancel_order(order: str) -> dict:
 	"""Cancel an order."""
 	return orders_api.cancel_order(order)
 
 
-@tool
+@agent_tool(audiences={"staff"})
 def list_customers(search: str | None = None) -> dict:
 	"""Customers with how many orders they placed and what they spent."""
 	return customers.get_customers(search=search, limit=50)
 
 
-@tool
+@agent_tool(audiences={"staff"})
 def customer_details(customer: str) -> dict:
 	"""One customer with their orders, addresses and reviews."""
 	return customers.get_customer(customer)
 
 
-@tool
+@agent_tool(audiences={"staff"})
 def open_carts() -> dict:
 	"""Carts shoppers left behind, with their contents and value."""
 	return carts.get_carts(status="Active", limit=50)
 
 
-@tool
+@agent_tool(audiences={"staff"})
 def list_reviews(product: str | None = None, rating: int | None = None) -> dict:
 	"""Customer reviews, newest first."""
 	return reviews_api.get_reviews(product=product, rating=rating, limit=50)
 
 
-@tool(requires_confirmation=True)
+@agent_tool(audiences={"staff"}, writes=True, title="Delete a review")
 def delete_review(review: str) -> str:
 	"""Remove a review. Use the review id from list_reviews."""
 	reviews_api.delete_review(review)
 	return f"Deleted review {review}"
 
 
-@tool
+@agent_tool(audiences={"staff"})
 def list_discounts() -> list:
 	"""Coupon codes with their value, usage and validity."""
 	return discounts.get_coupons()
 
 
-@tool(requires_confirmation=True)
+@agent_tool(audiences={"staff"}, writes=True, title="Create a discount")
 def create_discount(
 	coupon_code: str,
 	discount_type: str,
@@ -225,20 +225,20 @@ def create_discount(
 	return f"Created coupon {coupon_code.upper()}"
 
 
-@tool(requires_confirmation=True)
+@agent_tool(audiences={"staff"}, writes=True, title="Turn a discount on or off")
 def set_discount_enabled(coupon: str, enabled: bool) -> str:
 	"""Turn a coupon on or off. Use the coupon id from list_discounts."""
 	discounts.set_enabled(coupon, enabled)
 	return f"{'Enabled' if enabled else 'Disabled'} {coupon}"
 
 
-@tool
+@agent_tool(audiences={"staff"})
 def store_settings() -> dict:
 	"""Current store configuration: payments, shipping, catalogue defaults and storefront theme."""
 	return settings_api.get_settings()
 
 
-@tool(requires_confirmation=True)
+@agent_tool(audiences={"staff"}, writes=True, title="Change store settings")
 def update_store_settings(
 	store_name: str | None = None,
 	enable_cod: bool | None = None,
@@ -263,7 +263,7 @@ def update_store_settings(
 	return settings_api.save_settings(payload)
 
 
-@tool
+@agent_tool(audiences={"staff"})
 def setup_progress() -> list:
 	"""What is still left to do before the store is ready to sell."""
 	from shop.api.admin import get_setup_guide
@@ -271,14 +271,14 @@ def setup_progress() -> list:
 	return get_setup_guide()
 
 
-@tool(requires_confirmation=True)
+@agent_tool(audiences={"staff"}, writes=True, title="Load the sample catalogue")
 def load_sample_catalog() -> str:
 	"""Fill an empty store with sample products, collections and reviews to try things out."""
 	frappe.enqueue("shop.demo.setup", queue="long", job_id="shop-demo-setup")
 	return "Sample catalog is being created. It appears in a few seconds."
 
 
-@tool
+@agent_tool(audiences={"staff"})
 def storefront_pages() -> list:
 	"""The live storefront pages and their addresses, so they can be opened or edited in Builder."""
 	settings = frappe.get_cached_doc("Shop Settings")
@@ -288,7 +288,7 @@ def storefront_pages() -> list:
 	]
 
 
-@tool
+@agent_tool(audiences={"staff"})
 def fulfillment_providers() -> list:
 	"""Who can ship orders for this store, and whether each is set up."""
 	from shop.fulfillment.provider import available
@@ -296,7 +296,7 @@ def fulfillment_providers() -> list:
 	return available()
 
 
-@tool
+@agent_tool(audiences={"staff"})
 def order_shipment(order: str) -> dict | None:
 	"""The shipment raised for an order, with its status and tracking."""
 	from shop.fulfillment import service
@@ -304,7 +304,7 @@ def order_shipment(order: str) -> dict | None:
 	return service.for_order(order)
 
 
-@tool(requires_confirmation=True)
+@agent_tool(audiences={"staff"}, writes=True, title="Send an order to fulfilment")
 def send_to_fulfillment(order: str, provider: str | None = None) -> dict:
 	"""Hand an order to a fulfillment provider so they pick, pack and ship it."""
 	from shop.fulfillment import service
@@ -312,7 +312,7 @@ def send_to_fulfillment(order: str, provider: str | None = None) -> dict:
 	return service.summary(service.send(order, provider))
 
 
-@tool(requires_confirmation=True)
+@agent_tool(audiences={"staff"}, writes=True, title="Record a shipment")
 def record_shipment(order: str, carrier: str | None = None, tracking_number: str | None = None) -> dict:
 	"""Mark an order you packed yourself as shipped, with optional tracking details."""
 	from shop.api.fulfillment import mark_shipped

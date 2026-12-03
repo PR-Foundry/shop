@@ -21,7 +21,6 @@ def after_migrate():
 def setup():
 	create_shop_manager_role()
 	sync_templates()
-	sync_agent()
 	warn_if_server_scripts_disabled()
 
 
@@ -49,12 +48,6 @@ def warn_if_signup_disabled():
 			"does not need an account.",
 			fg="yellow",
 		)
-
-
-def sync_agent():
-	from shop.agent.setup import sync
-
-	sync()
 
 
 def create_shop_manager_role():

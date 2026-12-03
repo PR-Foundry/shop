@@ -11,9 +11,10 @@ export {}
 /* prettier-ignore */
 declare module 'vue' {
   export interface GlobalComponents {
-    AgentApproval: typeof import('./src/components/AgentApproval.vue')['default']
+    ActionCard: typeof import('./src/components/ActionCard.vue')['default']
     AgentComposer: typeof import('./src/components/AgentComposer.vue')['default']
     AgentMessage: typeof import('./src/components/AgentMessage.vue')['default']
+    AgentNotice: typeof import('./src/components/AgentNotice.vue')['default']
     AgentNotReady: typeof import('./src/components/AgentNotReady.vue')['default']
     AgentSessions: typeof import('./src/components/AgentSessions.vue')['default']
     AgentSuggestions: typeof import('./src/components/AgentSuggestions.vue')['default']
