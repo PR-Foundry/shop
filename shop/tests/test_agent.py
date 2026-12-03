@@ -1,3 +1,4 @@
+import importlib
 import importlib.util
 import re
 import sys
@@ -51,12 +52,36 @@ def decorator_calls() -> dict[str, str]:
 	lines = tool_source().splitlines()
 	for index, line in enumerate(lines):
 		if line.startswith("@agent_tool("):
-			found[re.match(r"def (\w+)", lines[index + 1]).group(1)] = line
+			# The formatter may wrap a long decorator over several lines: read up to the def.
+			end = next(i for i in range(index, len(lines)) if lines[i].startswith("def "))
+			found[re.match(r"def (\w+)", lines[end]).group(1)] = " ".join(lines[index:end])
 	return found
 
 
 def tool_names() -> list[str]:
 	return re.findall(r"^def ([a-z]\w*)", tool_source(), re.M)
+
+
+# The shop-facing prose each write tool lets agent_commerce check for banned terms. Pinned exactly:
+# a later change has to update this map on purpose. Identifiers (codes, slugs, order and coupon
+# names, tracking numbers), prices, quantities and flags are never text.
+TEXT_PARAMS = {
+	"add_product": ("product_name", "short_description", "description"),
+	"update_product": ("product_name", "short_description", "description", "highlights"),
+	"add_product_with_options": ("product_name", "options"),
+	"update_variant": (),
+	"set_stock": (),
+	"mark_order_paid": (),
+	"fulfill_order": (),
+	"cancel_order": (),
+	"delete_review": (),
+	"create_discount": (),
+	"set_discount_enabled": (),
+	"update_store_settings": ("store_name",),
+	"load_sample_catalog": (),
+	"send_to_fulfillment": (),
+	"record_shipment": ("carrier",),
+}
 
 
 @uses_demo_data
@@ -93,6 +118,59 @@ class TestAgentTools(IntegrationTestCase):
 			if name in writes:
 				self.assertRegex(call, r'title="[^"]{3,}"', f"{name} needs a plain title")
 
+	def test_every_write_tool_declares_text_params(self):
+		shop_tools()
+		from agent_commerce import registry
+
+		registry.load_tools()
+		ours = {
+			name: spec for name, spec in registry.REGISTRY.items() if spec.fn.__module__ == "shop.agent.tools"
+		}
+		self.assertEqual(set(TEXT_PARAMS), MUST_WRITE)
+		declared = {name: tuple(spec.text_params) for name, spec in ours.items() if spec.writes}
+		self.assertEqual(declared, TEXT_PARAMS)
+		for name, spec in ours.items():
+			if not spec.writes:
+				self.assertEqual(
+					tuple(spec.text_params), (), f"read-only {name} must not declare text_params"
+				)
+
+	def test_banned_term_refuses_text_change_but_not_a_price_only_change(self):
+		"""Through a real Shop write tool: new prose with a banned term is refused at propose,
+		a price change on a product already named with the term is not."""
+		shop_tools()
+		from agent_commerce import approvals
+
+		term = "zorkmidtestterm"
+		settings = frappe.get_doc("Agent Commerce Settings")
+		saved = settings.banned_terms
+		batch = "test-banned-text-params"
+		frappe.set_user("Administrator")
+		try:
+			settings.banned_terms = term
+			settings.save(ignore_permissions=True)
+			with self.assertRaises(frappe.ValidationError):
+				approvals.propose(
+					"update_product",
+					{"product": "shop-test-mug", "description": f"A lovely {term.upper()} mug"},
+					conversation=None,
+					batch=batch,
+				)
+			ok = approvals.propose(
+				"update_product",
+				{"product": f"shop-test-{term}-mug", "price": 12.5},
+				conversation=None,
+				batch=batch,
+			)
+			self.assertEqual(ok["status"], "proposed")
+		finally:
+			# No rollback: the class's demo data is uncommitted and a rollback would wipe it.
+			settings = frappe.get_doc("Agent Commerce Settings")
+			settings.banned_terms = saved
+			settings.save(ignore_permissions=True)
+			for name in frappe.get_all("Agent Action", filters={"batch": batch}, pluck="name"):
+				frappe.delete_doc("Agent Action", name, force=True, ignore_permissions=True)
+
 	def test_tools_call_shop_api_only(self):
 		source = (SHOP_ROOT / "agent" / "tools.py").read_text()
 		# Tools reach data through shop.api only; the one frappe call allowed is frappe.enqueue,
@@ -126,8 +204,10 @@ class TestAgentTools(IntegrationTestCase):
 		module = importlib.util.module_from_spec(spec)
 		with patch.dict(sys.modules, hidden):
 			spec.loader.exec_module(module)
+			# import_module, not "from shop.agent import tools": that finds the attribute a
+			# test run earlier left on the package and never consults sys.modules.
 			with self.assertRaises(ImportError):
-				from shop.agent import tools
+				importlib.import_module("shop.agent.tools")
 		self.assertTrue(hasattr(module, "TestAgentTools"))
 
 	def test_status_when_agent_commerce_absent(self):
