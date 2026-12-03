@@ -51,11 +51,10 @@ class SiteDefaultsCase(IntegrationTestCase):
 		return routes
 
 	def run_install_and_migrate(self):
-		# The template sync and agent sync are unrelated to what is under test and write
+		# The template sync is unrelated to what is under test and write
 		# elsewhere; the theme, home page and sign-up steps run for real.
 		with (
 			mock.patch.object(install, "sync_templates"),
-			mock.patch.object(install, "sync_agent"),
 		):
 			install.after_install()
 			install.after_migrate()
@@ -77,7 +76,6 @@ class TestSiteDefaults(SiteDefaultsCase):
 	def test_migrate_never_applies_a_theme(self):
 		with (
 			mock.patch.object(install, "sync_templates"),
-			mock.patch.object(install, "sync_agent"),
 		):
 			install.after_migrate()
 
@@ -117,7 +115,6 @@ class TestSiteDefaults(SiteDefaultsCase):
 		frappe.db.set_single_value("Website Settings", "disable_signup", 1)
 		with (
 			mock.patch.object(install, "sync_templates"),
-			mock.patch.object(install, "sync_agent"),
 		):
 			install.after_migrate()
 
@@ -407,7 +404,6 @@ class TestSkippedPages(SiteDefaultsCase):
 	def test_after_install_reports_skipped_pages(self):
 		with (
 			mock.patch.object(install, "sync_templates"),
-			mock.patch.object(install, "sync_agent"),
 			mock.patch.object(install, "apply_default_theme"),
 			mock.patch.object(install, "report_skipped_pages") as report,
 		):
