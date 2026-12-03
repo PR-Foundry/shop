@@ -1,11 +1,14 @@
+import importlib.util
 import re
+import sys
+import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 import frappe
 from frappe.tests import IntegrationTestCase
 
-from shop.agent import chat, tools
+from shop.agent import chat
 from shop.agent import setup as agent_setup
 from shop.tests.demo_data import uses_demo_data
 
@@ -27,6 +30,15 @@ MUST_WRITE = {
 	"send_to_fulfillment",
 	"record_shipment",
 }
+
+
+def shop_tools():
+	"""The tool module, imported lazily: it needs agent_commerce, which not every site has."""
+	if "agent_commerce" not in frappe.get_installed_apps():
+		raise unittest.SkipTest("agent_commerce is not installed")
+	from shop.agent import tools
+
+	return tools
 
 
 def tool_source() -> str:
@@ -83,8 +95,32 @@ class TestAgentTools(IntegrationTestCase):
 
 	def test_tools_call_shop_api_only(self):
 		source = (SHOP_ROOT / "agent" / "tools.py").read_text()
-		for forbidden in (".save(", ".insert(", "frappe.db.set_value", "frappe.db.sql"):
-			self.assertNotIn(forbidden, source)
+		# Tools reach data through shop.api only; the one frappe call allowed is frappe.enqueue,
+		# which load_sample_catalog uses to queue the demo setup job (it writes nothing itself).
+		forbidden = (
+			".save(",
+			".insert(",
+			"frappe.get_doc(",
+			"frappe.new_doc(",
+			"frappe.delete_doc(",
+			"frappe.db.set_value",
+			"frappe.db.delete",
+			"frappe.db.sql",
+		)
+		for pattern in forbidden:
+			self.assertNotIn(pattern, source)
+
+	def test_module_imports_without_agent_commerce(self):
+		# Hide agent_commerce from the import system and execute this file afresh: the module
+		# must not need the app at import time, or the absent-app tests could never run.
+		hidden = {"agent_commerce": None, "agent_commerce.registry": None, "shop.agent.tools": None}
+		spec = importlib.util.spec_from_file_location("shop_test_agent_probe", __file__)
+		module = importlib.util.module_from_spec(spec)
+		with patch.dict(sys.modules, hidden):
+			spec.loader.exec_module(module)
+			with self.assertRaises(ImportError):
+				from shop.agent import tools
+		self.assertTrue(hasattr(module, "TestAgentTools"))
 
 	def test_status_when_agent_commerce_absent(self):
 		without = [app for app in frappe.get_installed_apps() if app != "agent_commerce"]
@@ -151,6 +187,7 @@ class TestAgentTools(IntegrationTestCase):
 		self.assertFalse(hasattr(chat, "stop"))
 
 	def test_read_tools_return_live_data(self):
+		tools = shop_tools()
 		overview = tools.store_overview()
 		self.assertIn("performance", overview)
 		self.assertIn("today", overview)
@@ -164,10 +201,12 @@ class TestAgentTools(IntegrationTestCase):
 		self.assertTrue(tools.setup_progress())
 
 	def test_tool_arguments_are_validated(self):
+		tools = shop_tools()
 		with self.assertRaises(Exception):
 			tools.set_stock(item_code="SHOP-DEMO-003", qty="not a number")
 
 	def test_update_product_preserves_untouched_fields(self):
+		tools = shop_tools()
 		before = tools.product_details(product="ceramic-mug")
 		tools.update_product(product="ceramic-mug", short_description="Temporary copy for tests")
 		after = tools.product_details(product="ceramic-mug")
