@@ -110,6 +110,14 @@ class TestAgentTools(IntegrationTestCase):
 		for pattern in forbidden:
 			self.assertNotIn(pattern, source)
 
+	def test_sample_catalogue_job_waits_for_the_commit(self):
+		"""A rolled-back approval must not have started the demo job (final review M4)."""
+		tools = shop_tools()
+		with patch.object(tools.frappe, "enqueue") as enqueue:
+			tools.load_sample_catalog()
+		enqueue.assert_called_once()
+		self.assertIs(enqueue.call_args.kwargs.get("enqueue_after_commit"), True)
+
 	def test_module_imports_without_agent_commerce(self):
 		# Hide agent_commerce from the import system and execute this file afresh: the module
 		# must not need the app at import time, or the absent-app tests could never run.

@@ -2,6 +2,12 @@
 
 Every tool is a thin wrapper over the same admin API the panel uses, so the
 assistant can only do what a Shop Manager could do by hand.
+
+Write tools run inside agent_commerce's approvals, which undo a failed tool to a
+savepoint. Work that cannot be rolled back must wait for the commit (see the
+approvals module). Known limit: ``send_to_fulfillment`` calls the fulfilment
+provider's API while the tool runs; if the change then fails and is rolled back,
+the provider has still been told, and that call cannot be undone.
 """
 
 import frappe
@@ -274,7 +280,8 @@ def setup_progress() -> list:
 @agent_tool(audiences={"staff"}, writes=True, title="Load the sample catalogue")
 def load_sample_catalog() -> str:
 	"""Fill an empty store with sample products, collections and reviews to try things out."""
-	frappe.enqueue("shop.demo.setup", queue="long", job_id="shop-demo-setup")
+	# After the commit: a failed or rolled-back approval must not have started the job.
+	frappe.enqueue("shop.demo.setup", queue="long", job_id="shop-demo-setup", enqueue_after_commit=True)
 	return "Sample catalog is being created. It appears in a few seconds."
 
 
@@ -309,6 +316,7 @@ def send_to_fulfillment(order: str, provider: str | None = None) -> dict:
 	"""Hand an order to a fulfillment provider so they pick, pack and ship it."""
 	from shop.fulfillment import service
 
+	# Known limit (module docstring): the provider call is not undone by a rollback.
 	return service.summary(service.send(order, provider))
 
 
