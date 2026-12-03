@@ -75,7 +75,7 @@
 								v-for="action in batchActions(item.batch)"
 								:key="action.name"
 								:ref="(card) => setCard(action.name, card)"
-								:action="action"
+								:action="shown(action)"
 								:disabled="Boolean(deciding[item.batch])"
 								:deciding="decidingKind(item.batch, action.name)"
 								@approve="decide(action, 'approve')"
@@ -127,7 +127,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { Button, LoadingIndicator, call, createResource } from 'frappe-ui'
 
 import LucidePlus from '~icons/lucide/plus'
@@ -144,10 +144,13 @@ import {
 	type AgentAction,
 	LIMIT_COPY,
 	DECISION_TIMEOUT_COPY,
+	EXPIRED_COPY,
 	TIMEOUT_COPY,
 	isTimeout,
 	notReadyCopy,
 	readable,
+	serverMs,
+	startedSince,
 } from '@/utils/assistant'
 
 type Item =
@@ -181,10 +184,27 @@ interface SessionData {
 	actions: AgentAction[]
 }
 
-const status = createResource({ url: 'shop.agent.setup.get_agent_status', auto: true })
-const sessions = createResource({ url: 'shop.agent.chat.list_sessions', auto: true })
+// Server clock minus this browser's, from the status call: the page compares server times only.
+let clockOffset: number | null = null
+
+const status = createResource({
+	url: 'shop.agent.setup.get_agent_status',
+	auto: true,
+	onSuccess(data: { server_time?: string }) {
+		const server = serverMs(data?.server_time)
+		clockOffset = server === null ? null : server - Date.now()
+	},
+})
+// Loaded only once the assistant is ready: anyone else would only get a refusal.
+const sessions = createResource({ url: 'shop.agent.chat.list_sessions' })
 
 const ready = computed(() => Boolean(status.data?.ready))
+watch(ready, (isReady) => isReady && sessions.fetch(), { immediate: true })
+
+/** Now by the server's clock, in `serverMs` terms; null before the status call answered. */
+function serverNow(): number | null {
+	return clockOffset === null ? null : Date.now() + clockOffset
+}
 
 const sessionId = ref<string | null>(null)
 const items = ref<Item[]>([])
@@ -217,9 +237,32 @@ const noticeAfter = computed(() => {
 })
 const empty = computed(() => !items.value.length && !busy.value && !notice.value)
 
+// When each Proposed action stops being approvable, by this browser's clock: the server says how
+// many seconds were left when the action reached the page.
+const deadlines = new Map<string, number>()
+const now = ref(Date.now())
+const ticker = window.setInterval(() => (now.value = Date.now()), 10_000)
+onBeforeUnmount(() => window.clearInterval(ticker))
+
+function trackDeadlines(list: AgentAction[]) {
+	const at = Date.now()
+	for (const action of list) {
+		if (action.status === 'Proposed' && typeof action.expires_in === 'number')
+			deadlines.set(action.name, at + action.expires_in * 1000)
+	}
+}
+
+/** An action as the page shows it: one past its time is Failed, as the server will record it. */
+function shown(action: AgentAction): AgentAction {
+	const deadline = deadlines.get(action.name)
+	if (action.status !== 'Proposed' || deadline === undefined || now.value < deadline)
+		return action
+	return { ...action, status: 'Failed', error: EXPIRED_COPY }
+}
+
 const batchActions = (batch: string) => actions.value.filter((action) => action.batch === batch)
 const proposedIn = (batch: string) =>
-	batchActions(batch).filter((action) => action.status === 'Proposed').length
+	batchActions(batch).filter((action) => shown(action).status === 'Proposed').length
 
 function decidingKind(batch: string, action: string) {
 	const decision = deciding.value[batch]
@@ -239,6 +282,7 @@ async function send(message: string) {
 	notice.value = null
 	items.value = [...items.value, { kind: 'message', role: 'user', content: message }]
 	sending.value = true
+	const sentAt = serverNow()
 	try {
 		let out: TurnReply
 		try {
@@ -249,7 +293,7 @@ async function send(message: string) {
 		} catch (exception) {
 			if (isTimeout(exception)) {
 				// Never resend: the turn may still be running and committing proposals.
-				await recover(TIMEOUT_COPY, message)
+				await recover(TIMEOUT_COPY, sentAt)
 			} else {
 				notice.value = { tone: 'error', text: readable(exception), action: 'retry' }
 			}
@@ -283,21 +327,25 @@ function addTurn(out: TurnReply) {
 		items.value = [...items.value, { kind: 'message', role: 'assistant', content: out.reply }]
 	const proposed = out.actions || []
 	if (!proposed.length) return
+	trackDeadlines(proposed)
 	const known = new Set(actions.value.map((action) => action.name))
 	actions.value = [...actions.value, ...proposed.filter((action) => !known.has(action.name))]
 	const batches = [...new Set(proposed.map((action) => action.batch))]
 	items.value = [...items.value, ...batches.map((batch) => ({ kind: 'batch' as const, batch }))]
 }
 
-/** After a timeout: load what the server has, then say so with `copy` unless the load failed. */
-async function recover(copy: string, message?: string) {
+/**
+ * After a timeout: load what the server has, then say so with `copy` unless the load failed.
+ *
+ * `sentAt`: when a first message was sent, by the server's clock. Such a message always starts a new
+ * conversation, so the one it started is the newest that began at or after it.
+ */
+async function recover(copy: string, sentAt?: number | null) {
 	let conversation = sessionId.value
-	if (!conversation && message) {
-		// A first message has no conversation id yet: find the chat it started.
+	if (!conversation && sentAt != null) {
 		try {
 			const list = await call<AgentSession[]>('shop.agent.chat.list_sessions')
-			conversation =
-				list?.find((chat) => chat.preview === message.slice(0, 80))?.name || null
+			conversation = startedSince(list, sentAt)
 		} catch {
 			conversation = null
 		}
@@ -452,6 +500,7 @@ async function load(name: string): Promise<boolean> {
 		}
 		sessionId.value = data.conversation
 		actions.value = data.actions || []
+		trackDeadlines(actions.value)
 		items.value = timeline(data.messages || [], actions.value)
 		return true
 	} finally {

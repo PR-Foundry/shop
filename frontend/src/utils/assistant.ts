@@ -12,6 +12,46 @@ export interface AgentAction {
 	result?: unknown
 	error?: string | null
 	proposed_at?: string
+	/** Seconds left to approve, by the server's clock; only on a Proposed action. */
+	expires_in?: number
+}
+
+/** The server's text for a proposal past its time (agent_commerce `EXPIRED_ERROR`). */
+export const EXPIRED_COPY = 'This proposal expired; ask again.'
+
+/**
+ * Milliseconds since the epoch for a server datetime ("2026-12-03 10:15:00.123456"), read as UTC.
+ *
+ * The site's timezone is not known here, so both server times the page compares (`server_time` and
+ * a conversation's `started_at`) are read the same way; only their difference matters.
+ */
+export function serverMs(text?: string | null): number | null {
+	const match = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?/.exec(
+		text || '',
+	)
+	if (!match) return null
+	const [, y, mo, d, h, mi, s, frac] = match
+	const ms = frac ? Math.floor(Number((frac + '000000').slice(0, 6)) / 1000) : 0
+	return Date.UTC(+y, +mo - 1, +d, +h, +mi, +s, ms)
+}
+
+/**
+ * The conversation a timed-out first message started: the newest one that began at or after the
+ * send, by the server's clock. `sentAt` is in `serverMs` terms; `slackMs` absorbs the error in
+ * reading the server's clock from the status call.
+ */
+export function startedSince<T extends { name: string; started_at?: string | null }>(
+	sessions: T[] | null | undefined,
+	sentAt: number,
+	slackMs = 5000,
+): string | null {
+	let best: { name: string; at: number } | null = null
+	for (const session of sessions || []) {
+		const at = serverMs(session.started_at)
+		if (at === null || at < sentAt - slackMs) continue
+		if (!best || at > best.at) best = { name: session.name, at }
+	}
+	return best?.name ?? null
 }
 
 export const LIMIT_COPY =
@@ -25,9 +65,17 @@ export const TIMEOUT_COPY =
 
 const VALUE_MAX = 120
 
-/** Plain copy for each support_bot `profile_ready` reason, plus Shop's `not_installed`. */
+/**
+ * Plain copy for each support_bot `profile_ready` reason, plus Shop's `not_installed` and
+ * `not_store_manager`.
+ */
 export function notReadyCopy(reason?: string | null): { title: string; text: string } {
 	switch (reason) {
+		case 'not_store_manager':
+			return {
+				title: 'The assistant is for Shop Managers',
+				text: 'Ask an administrator to add the Shop Manager role to your user.',
+			}
 		case 'not_installed':
 			return {
 				title: "The assistant isn't installed",
