@@ -1,4 +1,8 @@
 import frappe
+from frappe.utils import now_datetime
+
+# Shop's own pages let a System Manager in; the assistant itself is for Shop Managers only.
+NOT_STORE_MANAGER = "not_store_manager"
 
 
 @frappe.whitelist()
@@ -6,13 +10,23 @@ def get_agent_status() -> dict:
 	"""Whether the assistant is installed and ready, and why not when it is not.
 
 	``can_configure`` says whether the caller may open Support Bot Settings, so the page links
-	there only for a System Manager.
+	there only for a System Manager. ``server_time`` is the server's clock, so the page can tell
+	which conversation a timed-out first message started without trusting its own clock.
 	"""
 	from shop.api import only_managers
 
 	only_managers()
 	can_configure = "System Manager" in frappe.get_roles()
+	base = {"can_configure": can_configure, "server_time": str(now_datetime())}
 	if "agent_commerce" not in frappe.get_installed_apps():
-		return {"installed": False, "ready": False, "reason": "not_installed", "can_configure": can_configure}
-	status = frappe.get_attr("agent_commerce.api.status")()
-	return {"installed": True, **status, "can_configure": can_configure}
+		return {"installed": False, "ready": False, "reason": "not_installed", **base}
+	log = getattr(frappe.local, "message_log", None)
+	mark = len(log) if isinstance(log, list) else None
+	try:
+		status = frappe.get_attr("agent_commerce.api.status")()
+	except frappe.PermissionError:
+		# A System Manager without Shop Manager passes Shop's check but not the assistant's.
+		if mark is not None:
+			del log[mark:]  # the refusal is the answer here, not an error for the page to show
+		return {"installed": True, "ready": False, "reason": NOT_STORE_MANAGER, **base}
+	return {"installed": True, **status, **base}
