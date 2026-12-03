@@ -17,6 +17,9 @@ export interface AgentAction {
 export const LIMIT_COPY =
 	'Daily assistant limit reached. Your change was applied; the assistant will reply tomorrow.'
 
+export const DECISION_TIMEOUT_COPY =
+	'Your decision may still be going through. Check again in a moment before deciding again.'
+
 export const TIMEOUT_COPY =
 	'The assistant took too long to answer. Any changes it proposed are shown below.'
 

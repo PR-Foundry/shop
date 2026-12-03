@@ -64,6 +64,7 @@
 									variant="solid"
 									:disabled="Boolean(deciding[item.batch])"
 									:loading="deciding[item.batch]?.kind === 'all'"
+									:label="`Approve all ${proposedIn(item.batch)} changes`"
 									data-shop="agent-approve-all"
 									@click="approveAll(item.batch)"
 								>
@@ -73,6 +74,7 @@
 							<ActionCard
 								v-for="action in batchActions(item.batch)"
 								:key="action.name"
+								:ref="(card) => setCard(action.name, card)"
 								:action="action"
 								:disabled="Boolean(deciding[item.batch])"
 								:deciding="decidingKind(item.batch, action.name)"
@@ -141,6 +143,7 @@ import AgentTyping from '@/components/AgentTyping.vue'
 import {
 	type AgentAction,
 	LIMIT_COPY,
+	DECISION_TIMEOUT_COPY,
 	TIMEOUT_COPY,
 	isTimeout,
 	notReadyCopy,
@@ -192,6 +195,12 @@ const sending = ref(false)
 const loadingSession = ref(false)
 const lastMessage = ref('')
 const scroller = ref<HTMLElement | null>(null)
+const cards = new Map<string, { focusStatus: () => Promise<void> }>()
+
+function setCard(name: string, card: unknown) {
+	if (card) cards.set(name, card as { focusStatus: () => Promise<void> })
+	else cards.delete(name)
+}
 
 const busy = computed(
 	() => sending.value || loadingSession.value || Object.keys(deciding.value).length > 0,
@@ -231,10 +240,22 @@ async function send(message: string) {
 	items.value = [...items.value, { kind: 'message', role: 'user', content: message }]
 	sending.value = true
 	try {
-		const out = await call<TurnReply>('shop.agent.chat.send', {
-			message,
-			session: sessionId.value,
-		})
+		let out: TurnReply
+		try {
+			out = await call<TurnReply>('shop.agent.chat.send', {
+				message,
+				session: sessionId.value,
+			})
+		} catch (exception) {
+			if (isTimeout(exception)) {
+				// Never resend: the turn may still be running and committing proposals.
+				await recover(TIMEOUT_COPY, message)
+			} else {
+				notice.value = { tone: 'error', text: readable(exception), action: 'retry' }
+			}
+			return
+		}
+		// Outside the try above, so a fault in showing the answer is never reported as a timeout.
 		if (out?.ready === false) {
 			// The assistant stopped being ready (key removed, switched off): show why.
 			status.setData({ ...(status.data || {}), ready: false, reason: out.reason })
@@ -249,13 +270,6 @@ async function send(message: string) {
 			return
 		}
 		addTurn(out)
-	} catch (exception) {
-		if (isTimeout(exception)) {
-			// Never resend: the turn may still be running and committing proposals.
-			await recover(message)
-		} else {
-			notice.value = { tone: 'error', text: readable(exception), action: 'retry' }
-		}
 	} finally {
 		sending.value = false
 		sessions.reload()
@@ -275,8 +289,8 @@ function addTurn(out: TurnReply) {
 	items.value = [...items.value, ...batches.map((batch) => ({ kind: 'batch' as const, batch }))]
 }
 
-/** After a timeout: load what the server has, and say the answer took too long. */
-async function recover(message?: string) {
+/** After a timeout: load what the server has, then say so with `copy` unless the load failed. */
+async function recover(copy: string, message?: string) {
 	let conversation = sessionId.value
 	if (!conversation && message) {
 		// A first message has no conversation id yet: find the chat it started.
@@ -288,8 +302,9 @@ async function recover(message?: string) {
 			conversation = null
 		}
 	}
-	if (conversation) await load(conversation)
-	notice.value = { tone: 'info', text: TIMEOUT_COPY, action: 'refresh' }
+	// A failed load leaves its own error, which says more than the timeout copy would.
+	if (conversation && !(await load(conversation))) return
+	notice.value = { tone: 'info', text: copy, action: 'refresh' }
 }
 
 function retry() {
@@ -326,21 +341,42 @@ async function decideIn(
 	notice.value = null
 	deciding.value = { ...deciding.value, [batch]: decision }
 	try {
-		const out = await request()
-		const outcomes = out.outcomes || (out.action ? [out as unknown as Outcome] : [])
-		applyOutcomes(outcomes)
-		followUp(out, decision.kind !== 'reject')
-	} catch (exception) {
-		if (isTimeout(exception)) {
-			// The decision and its follow-up turn may still be running: read, never repeat.
-			await recover()
-		} else {
-			notice.value = { tone: 'error', text: readable(exception) }
+		let out: TurnReply & { outcomes?: Outcome[]; action?: string }
+		try {
+			out = await request()
+		} catch (exception) {
+			if (isTimeout(exception)) {
+				// The decision and its follow-up turn may still be running: read, never repeat.
+				await recover(DECISION_TIMEOUT_COPY)
+			} else {
+				notice.value = { tone: 'error', text: readable(exception) }
+			}
+			return
 		}
+		// Outside the try above, so a fault in showing the outcome is never reported as a timeout.
+		const outcomes = out.outcomes || (out.action ? [out as unknown as Outcome] : [])
+		if (!outcomes.length) {
+			// Approve all found nothing left to run (decided elsewhere): show what the server has.
+			if (sessionId.value) await load(sessionId.value)
+			return
+		}
+		applyOutcomes(outcomes)
+		followUp(
+			out,
+			outcomes.some((outcome) => outcome.status === 'Done'),
+		)
+		focusOutcome(outcomes)
 	} finally {
 		const { [batch]: _done, ...rest } = deciding.value
 		deciding.value = rest
 	}
+}
+
+/** Focus the card the person acted on, or the one where Approve all stopped. */
+function focusOutcome(outcomes: Outcome[]) {
+	const target =
+		outcomes.find((outcome) => outcome.status === 'Failed') || outcomes[outcomes.length - 1]
+	cards.get(target.action)?.focusStatus()
 }
 
 function applyOutcomes(outcomes: Outcome[]) {
@@ -352,7 +388,11 @@ function applyOutcomes(outcomes: Outcome[]) {
 	})
 }
 
-/** The assistant's turn after a decided batch, when the server ran one. `applied`: an approval. */
+/** The assistant's turn after a decided batch, when the server ran one.
+ *
+ * `applied`: at least one change in this decision is Done. Only then is the limit copy, which says
+ * the change was applied, true; otherwise the server's own limit message is shown.
+ */
 function followUp(out: TurnReply, applied: boolean) {
 	if (out.ready === false) {
 		notice.value = {
@@ -366,8 +406,10 @@ function followUp(out: TurnReply, applied: boolean) {
 		return
 	}
 	if (out.limited) {
-		// The brief's copy says the change was applied, which is untrue after a rejection.
-		notice.value = { tone: 'info', text: applied ? LIMIT_COPY : out.message || LIMIT_COPY }
+		notice.value = {
+			tone: 'info',
+			text: applied || !out.message ? LIMIT_COPY : out.message,
+		}
 	} else if (out.message) {
 		notice.value = { tone: 'info', text: out.message }
 	}
@@ -397,38 +439,56 @@ async function refresh() {
 	await load(sessionId.value)
 }
 
-async function load(name: string) {
+/** Shows a stored conversation; false (with its error shown) when it could not be read. */
+async function load(name: string): Promise<boolean> {
 	loadingSession.value = true
 	try {
-		const data = await call<SessionData>('shop.agent.chat.get_session', { session: name })
+		let data: SessionData
+		try {
+			data = await call<SessionData>('shop.agent.chat.get_session', { session: name })
+		} catch (exception) {
+			notice.value = { tone: 'error', text: readable(exception) }
+			return false
+		}
 		sessionId.value = data.conversation
 		actions.value = data.actions || []
 		items.value = timeline(data.messages || [], actions.value)
-	} catch (exception) {
-		notice.value = { tone: 'error', text: readable(exception) }
+		return true
 	} finally {
 		loadingSession.value = false
 	}
 }
 
-/** Messages in order, each batch of changes placed after the reply that proposed it. */
+/**
+ * Messages in order, each batch of changes placed after the reply that proposed it.
+ *
+ * Batches keep the server's order. One without a `proposed_at` cannot be placed by time, so it goes
+ * out with the next timed batch behind it (or at the end), and never holds back a later batch.
+ */
 function timeline(messages: SessionData['messages'], all: AgentAction[]): Item[] {
-	const batches: { batch: string; last: string }[] = []
+	const queue: { batch: string; last: string }[] = []
 	for (const action of all) {
-		const found = batches.find((entry) => entry.batch === action.batch)
+		const found = queue.find((entry) => entry.batch === action.batch)
 		const at = action.proposed_at || ''
-		if (!found) batches.push({ batch: action.batch, last: at })
+		if (!found) queue.push({ batch: action.batch, last: at })
 		else if (at > found.last) found.last = at
 	}
 	const out: Item[] = []
 	for (const message of messages) {
 		out.push({ kind: 'message', role: message.role, content: message.content })
 		if (message.role !== 'assistant' || !message.timestamp) continue
-		while (batches.length && batches[0].last && batches[0].last <= message.timestamp) {
-			out.push({ kind: 'batch', batch: batches.shift()!.batch })
+		const stamp = message.timestamp
+		// Place every batch up to and including the last timed one this reply covers.
+		let upTo = -1
+		for (let index = 0; index < queue.length; index++) {
+			const at = queue[index].last
+			if (!at) continue
+			if (at <= stamp) upTo = index
+			else break
 		}
+		for (const { batch } of queue.splice(0, upTo + 1)) out.push({ kind: 'batch', batch })
 	}
-	return [...out, ...batches.map(({ batch }) => ({ kind: 'batch' as const, batch }))]
+	return [...out, ...queue.map(({ batch }) => ({ kind: 'batch' as const, batch }))]
 }
 
 watch([items, actions, busy, notice], () => nextTick(scrollToEnd), { deep: true })

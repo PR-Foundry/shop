@@ -6,6 +6,8 @@
 				? 'border-outline-red-1 bg-surface-red-1'
 				: 'border-outline-gray-2 bg-surface-gray-1'
 		"
+		role="status"
+		aria-live="polite"
 		data-shop="agent-notice"
 		:data-tone="notice.tone"
 	>
