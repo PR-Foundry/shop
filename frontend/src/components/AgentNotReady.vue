@@ -37,19 +37,20 @@ import { Button } from 'frappe-ui'
 import LucideArrowRight from '~icons/lucide/arrow-right'
 import LucideSparkles from '~icons/lucide/sparkles'
 
-import { notReadyCopy } from '@/utils/assistant'
+import { ASK_A_MANAGER, notReadyCopy } from '@/utils/assistant'
 
 const props = defineProps<{ reason?: string | null; canConfigure?: boolean }>()
 
 const copy = computed(() => notReadyCopy(props.reason))
 
-// The key lives in the shop's own Settings → AI assistant, open to whoever can_configure
-// (agent_commerce's settings gate); anyone else is sent to a shop manager instead.
-const showSettings = computed(() => props.reason === 'no_key' && props.canConfigure)
+// The key and the on switch live in the shop's own Settings → AI assistant, open to whoever
+// can_configure (agent_commerce's settings gate); anyone else is sent to a shop manager instead.
+const fixedInSettings = computed(() => !!props.reason && props.reason in ASK_A_MANAGER)
+const showSettings = computed(() => fixedInSettings.value && props.canConfigure)
 
 const text = computed(() =>
-	props.reason === 'no_key' && !props.canConfigure
-		? 'Ask a shop manager to add an API key under Settings → AI assistant.'
+	fixedInSettings.value && !props.canConfigure
+		? ASK_A_MANAGER[props.reason as string]
 		: copy.value.text,
 )
 </script>

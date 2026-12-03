@@ -51,22 +51,46 @@ class TestAgentStatus(IntegrationTestCase):
 		with patch("frappe.get_installed_apps", return_value=without):
 			self.assertFalse(get_agent_status()["can_configure"])
 
+		# Both reasons a shop manager fixes under Settings → AI assistant: a fresh install is
+		# "disabled" (enabled starts at 0), so that card needs the link as much as "no_key".
 		with_ac = [*frappe.get_installed_apps(), "agent_commerce"]
 		real_get_attr = frappe.get_attr
-		for allowed in (True, False):
+		for reason in ("disabled", "no_key"):
+			for allowed in (True, False):
 
-			def get_attr(name, *args, allowed=allowed, **kwargs):
-				if name == "agent_commerce.api.status":
-					return lambda: {"installed": True, "ready": False, "reason": "no_key"}
-				if name == CAN_MANAGE:
-					return lambda: allowed
-				return real_get_attr(name, *args, **kwargs)
+				def get_attr(name, *args, allowed=allowed, reason=reason, **kwargs):
+					if name == "agent_commerce.api.status":
+						return lambda: {"installed": True, "ready": False, "reason": reason}
+					if name == CAN_MANAGE:
+						return lambda: allowed
+					return real_get_attr(name, *args, **kwargs)
 
-			with (
-				patch("frappe.get_installed_apps", return_value=with_ac),
-				patch("shop.agent.setup.frappe.get_attr", side_effect=get_attr),
-			):
-				self.assertIs(get_agent_status()["can_configure"], allowed)
+				with (
+					patch("frappe.get_installed_apps", return_value=with_ac),
+					patch("shop.agent.setup.frappe.get_attr", side_effect=get_attr),
+				):
+					status = get_agent_status()
+				self.assertEqual((status["reason"], status["can_configure"]), (reason, allowed))
+
+	def test_an_agent_commerce_without_the_settings_gate_still_gives_a_reason(self):
+		"""Shop ahead of agent_commerce: no desk_permission module means can't configure, and the
+		status call still answers with agent_commerce's reason (Task 10 review M3)."""
+		with_ac = [*frappe.get_installed_apps(), "agent_commerce"]
+		real_get_attr = frappe.get_attr
+
+		def get_attr(name, *args, **kwargs):
+			if name == "agent_commerce.api.status":
+				return lambda: {"installed": True, "ready": False, "reason": "disabled"}
+			if name == CAN_MANAGE:
+				raise ModuleNotFoundError("No module named 'agent_commerce.desk_permission'")
+			return real_get_attr(name, *args, **kwargs)
+
+		with (
+			patch("frappe.get_installed_apps", return_value=with_ac),
+			patch("shop.agent.setup.frappe.get_attr", side_effect=get_attr),
+		):
+			status = get_agent_status()
+		self.assertEqual((status["reason"], status["can_configure"]), ("disabled", False))
 
 	def test_a_system_manager_without_shop_manager_is_told_why(self):
 		"""Shop lets a System Manager in; agent_commerce refuses them with a 403 (final review M1)."""

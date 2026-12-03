@@ -14,9 +14,10 @@
 				autocomplete="new-password"
 				:placeholder="isSet ? 'Paste the new key' : 'Paste the key'"
 				:aria-label="label"
+				:aria-describedby="needsKeyFor ? hintId : undefined"
 				data-shop="ai-key-input"
 			/>
-			<Button variant="ghost" @click="reset">Cancel</Button>
+			<Button variant="ghost" :label="`Cancel: ${label}`" @click="reset">Cancel</Button>
 		</div>
 
 		<div v-else class="flex min-h-7 flex-wrap items-center gap-x-3 gap-y-1">
@@ -30,16 +31,23 @@
 				{{ statusText }}
 			</span>
 			<template v-if="edit.mode === 'remove'">
-				<Button variant="ghost" @click="reset">Undo</Button>
+				<Button variant="ghost" :label="`Undo: ${label}`" @click="reset">Undo</Button>
 			</template>
 			<template v-else>
-				<Button variant="subtle" data-shop="ai-key-replace" @click="replace">
+				<Button
+					ref="replaceButton"
+					variant="subtle"
+					:label="`${isSet ? 'Replace key' : 'Add key'}: ${label}`"
+					data-shop="ai-key-replace"
+					@click="replace"
+				>
 					{{ isSet ? 'Replace key' : 'Add key' }}
 				</Button>
 				<Button
 					v-if="isSet"
 					variant="ghost"
 					theme="red"
+					:label="`Remove key: ${label}`"
 					data-shop="ai-key-remove"
 					@click="edit = { mode: 'remove', value: '' }"
 				>
@@ -48,7 +56,12 @@
 			</template>
 		</div>
 
-		<p v-if="needsKeyFor" class="text-p-sm text-ink-amber-7" data-shop="ai-key-hint">
+		<p
+			v-if="needsKeyFor"
+			:id="hintId"
+			class="text-p-sm text-ink-amber-7"
+			data-shop="ai-key-hint"
+		>
 			Enter the API key for {{ needsKeyFor }}
 		</p>
 	</div>
@@ -75,6 +88,8 @@ const props = defineProps<{
 const edit = defineModel<KeyEdit>({ required: true })
 
 const replaceRow = ref<HTMLElement | null>(null)
+const replaceButton = ref<{ $el?: Element } | null>(null)
+const hintId = computed(() => `ai-key-hint-${props.name}`)
 
 const statusText = computed(() => {
 	if (edit.value.mode === 'remove') return 'The key will be removed when you save'
@@ -92,7 +107,11 @@ async function replace() {
 	replaceRow.value?.querySelector('input')?.focus()
 }
 
-function reset() {
+/** Cancel and Undo remove the button that was focused: hand focus back to Replace. */
+async function reset() {
 	edit.value = untouchedKey()
+	await nextTick()
+	const el = replaceButton.value?.$el
+	if (el instanceof HTMLElement) el.focus()
 }
 </script>

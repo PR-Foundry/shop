@@ -22,14 +22,17 @@
 			/>
 		</div>
 		<FormControl
-			v-if="custom"
 			v-model="form.tone_notes"
 			type="textarea"
 			:rows="3"
 			label="Tone notes"
-			description="Describe the tone in your own words."
+			:description="
+				custom
+					? 'Describe the tone in your own words.'
+					: 'Optional. Added to the chosen tone.'
+			"
 			:error="(attempted && toneProblem(form)) || undefined"
-			required
+			:required="custom"
 			class="max-w-2xl"
 		/>
 		<div class="grid max-w-2xl gap-4 sm:grid-cols-2">

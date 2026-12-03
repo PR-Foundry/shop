@@ -34,7 +34,7 @@
 			<AiSpendPanel
 				:spend="spend.data"
 				:loading="spend.loading"
-				:error="spend.error ? serverMessage(spend.error, '') : null"
+				:error="spend.error ? serverMessage(spend.error, 'Try again.') : null"
 				class="pt-6"
 				@refresh="spend.reload()"
 			/>

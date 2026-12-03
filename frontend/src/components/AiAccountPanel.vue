@@ -66,11 +66,17 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
 import { FormControl, Switch } from 'frappe-ui'
 
 import AiKeyField from '@/components/AiKeyField.vue'
-import { type AiForm, type AiSettings, type KeyEdit, keyNeededFor } from '@/utils/aiSettings'
+import {
+	type AiForm,
+	type AiSettings,
+	type KeyEdit,
+	keyNeededFor,
+	untouchedKey,
+} from '@/utils/aiSettings'
 
 const props = defineProps<{ saved: AiSettings }>()
 
@@ -80,6 +86,15 @@ const fallbackApiKey = defineModel<KeyEdit>('fallbackApiKey', { required: true }
 
 const providerOptions = computed(() =>
 	(props.saved.providers || []).map((name) => ({ label: name, value: name })),
+)
+
+// Choosing "No backup" hides the backup key field when no key is stored; a key typed into it must
+// not be saved, unseen, against no provider.
+watch(
+	() => form.value.fallback_provider,
+	(provider) => {
+		if (!provider && !props.saved.fallback_api_key_set) fallbackApiKey.value = untouchedKey()
+	},
 )
 
 const fallbackOptions = computed(() => [

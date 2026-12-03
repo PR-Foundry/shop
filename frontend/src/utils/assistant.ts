@@ -93,8 +93,8 @@ export function notReadyCopy(reason?: string | null): { title: string; text: str
 			}
 		case 'disabled':
 			return {
-				title: 'The assistant is switched off',
-				text: 'An administrator has turned the store assistant off for this site.',
+				title: 'The store assistant is off',
+				text: 'Turn it on under Settings → AI assistant.',
 			}
 		case 'no_key':
 			return {
@@ -112,6 +112,15 @@ export function notReadyCopy(reason?: string | null): { title: string; text: str
 				text: 'Its status could not be read. Try again in a moment.',
 			}
 	}
+}
+
+/**
+ * For the reasons a shop manager fixes under Settings → AI assistant: the text for someone who
+ * can't open it (`can_configure` false). The card links there for everyone else.
+ */
+export const ASK_A_MANAGER: Record<string, string> = {
+	no_key: 'Ask a shop manager to add an API key under Settings → AI assistant.',
+	disabled: 'Ask a shop manager to turn it on.',
 }
 
 /** `item_code` becomes "Item code". */

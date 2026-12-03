@@ -21,7 +21,13 @@ def get_agent_status() -> dict:
 	base = {"can_configure": False, "server_time": str(now_datetime())}
 	if "agent_commerce" not in frappe.get_installed_apps():
 		return {"installed": False, "ready": False, "reason": "not_installed", **base}
-	base["can_configure"] = bool(frappe.get_attr("agent_commerce.desk_permission.can_manage_settings")())
+	try:
+		can_manage = frappe.get_attr("agent_commerce.desk_permission.can_manage_settings")
+	except ImportError, AttributeError:
+		# An agent_commerce older than its settings gate: say "can't configure" and still answer
+		# with the reason, rather than fail the whole status call.
+		can_manage = None
+	base["can_configure"] = bool(can_manage and can_manage())
 	log = getattr(frappe.local, "message_log", None)
 	mark = len(log) if isinstance(log, list) else None
 	try:
