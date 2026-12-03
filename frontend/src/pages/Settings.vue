@@ -186,6 +186,8 @@
 				</template>
 				<StorefrontThemes @applied="settings.reload()" />
 			</CatalogSection>
+
+			<AiAssistantSettings :store-name="data.store_name" />
 		</div>
 	</div>
 </template>
@@ -196,6 +198,7 @@ import { FormControl, Switch, call, createResource, toast } from 'frappe-ui'
 
 import LucideExternalLink from '~icons/lucide/external-link'
 
+import AiAssistantSettings from '@/components/AiAssistantSettings.vue'
 import CatalogImageInput from '@/components/CatalogImageInput.vue'
 import CatalogListState from '@/components/CatalogListState.vue'
 import CatalogSection from '@/components/CatalogSection.vue'

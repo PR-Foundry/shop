@@ -1,4 +1,3 @@
-import importlib
 import importlib.util
 import re
 import sys
@@ -149,13 +148,15 @@ class TestAgentTools(IntegrationTestCase):
 		try:
 			settings.banned_terms = term
 			settings.save(ignore_permissions=True)
-			with self.assertRaises(frappe.ValidationError):
+			with self.assertRaises(frappe.ValidationError) as refused:
 				approvals.propose(
 					"update_product",
 					{"product": "shop-test-mug", "description": f"A lovely {term.upper()} mug"},
 					conversation=None,
 					batch=batch,
 				)
+			# the reason the model is given, so it rewrites the text rather than retrying it
+			self.assertIn("This change uses a term the shop doesn't allow.", str(refused.exception))
 			ok = approvals.propose(
 				"update_product",
 				{"product": f"shop-test-{term}-mug", "price": 12.5},
@@ -276,6 +277,69 @@ class TestAgentTools(IntegrationTestCase):
 			delegate.assert_called_once_with(target, **kwargs)
 		self.assertFalse(hasattr(chat, "answer"))
 		self.assertFalse(hasattr(chat, "stop"))
+
+	def test_ai_settings_endpoints_delegate_to_agent_commerce(self):
+		expected = {
+			"get_ai_settings": ((), "get_settings", {}),
+			"save_ai_settings": (
+				({"model": "m"}, "sk-new", ""),
+				"save_settings",
+				{"values": {"model": "m"}, "api_key": "sk-new", "fallback_api_key": ""},
+			),
+			"ai_spend": ((), "spend", {}),
+		}
+		for name, (args, target, kwargs) in expected.items():
+			with patch("shop.agent.chat.delegate", return_value={"ok": name}) as delegate:
+				self.assertEqual(getattr(chat, name)(*args), {"ok": name})
+			delegate.assert_called_once_with(target, **kwargs)
+		# keys left out stay None, so agent_commerce keeps the stored ones
+		with patch("shop.agent.chat.delegate") as delegate:
+			chat.save_ai_settings({"model": "m"})
+		delegate.assert_called_once_with(
+			"save_settings", values={"model": "m"}, api_key=None, fallback_api_key=None
+		)
+
+	def test_ai_settings_endpoints_say_so_when_agent_commerce_absent(self):
+		without = [app for app in frappe.get_installed_apps() if app != "agent_commerce"]
+		calls = {"get_ai_settings": (), "save_ai_settings": ({"model": "m"},), "ai_spend": ()}
+		with patch("frappe.get_installed_apps", return_value=without):
+			for name, args in calls.items():
+				with self.assertRaises(frappe.ValidationError, msg=name) as caught:
+					getattr(chat, name)(*args)
+				self.assertIn("isn't installed", str(caught.exception))
+
+	def test_ai_settings_endpoints_refuse_a_non_manager_through_agent_commerce(self):
+		"""Shop adds no check of its own: the refusal is agent_commerce's settings gate."""
+		shop_tools()
+		user = "agent-ai-settings-staff@example.test"
+		frappe.set_user("Administrator")
+		frappe.get_doc(
+			{
+				"doctype": "User",
+				"email": user,
+				"first_name": "AI Settings Staff",
+				"send_welcome_email": 0,
+				"roles": [{"role": "Sales User"}],
+			}
+		).insert(ignore_permissions=True)
+		before = frappe.get_doc("Agent Commerce Settings").model
+		calls = {
+			"get_ai_settings": (),
+			"save_ai_settings": ({"model": "not-allowed-model"}, "sk-not-allowed"),
+			"ai_spend": (),
+		}
+		try:
+			frappe.set_user(user)
+			for name, args in calls.items():
+				with self.assertRaises(frappe.PermissionError, msg=name):
+					getattr(chat, name)(*args)
+		finally:
+			# No rollback: the class's demo data is uncommitted and a rollback would wipe it.
+			frappe.set_user("Administrator")
+			for contact in frappe.get_all("Contact", filters={"email_id": user}, pluck="name"):
+				frappe.delete_doc("Contact", contact, force=True, ignore_permissions=True)
+			frappe.delete_doc("User", user, force=True, ignore_permissions=True)
+		self.assertEqual(frappe.get_doc("Agent Commerce Settings").model, before)
 
 	def test_read_tools_return_live_data(self):
 		tools = shop_tools()

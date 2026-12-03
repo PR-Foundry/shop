@@ -98,8 +98,8 @@ export function notReadyCopy(reason?: string | null): { title: string; text: str
 			}
 		case 'no_key':
 			return {
-				title: 'An administrator needs to add an AI provider key',
-				text: 'The assistant needs a key for an AI provider before it can answer.',
+				title: "This shop's AI account isn't set up yet",
+				text: 'Add an API key under Settings → AI assistant',
 			}
 		case 'no_tool_provider':
 			return {
@@ -170,9 +170,28 @@ export function argumentRows(args: unknown): ArgumentRow[] {
 	})
 }
 
-/** A short line saying what a Done action did. */
+/** The marker agent_commerce leaves in `result` on an action refused for a banned term. */
+export function isBannedTermRefusal(result: unknown): boolean {
+	let parsed = result
+	if (typeof result === 'string') {
+		try {
+			parsed = JSON.parse(result)
+		} catch {
+			return false
+		}
+	}
+	if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false
+	const record = parsed as Record<string, unknown>
+	return Object.keys(record).length === 1 && record.refused === 'banned_term'
+}
+
+/**
+ * A short line saying what a Done action did. Never the banned-term marker: that is not a tool
+ * result, and the action's error text says why it was refused.
+ */
 export function resultSummary(result: unknown): string {
 	if (result === null || result === undefined || result === '') return ''
+	if (isBannedTermRefusal(result)) return ''
 	if (typeof result === 'string') return truncate(result, 200)
 	if (typeof result === 'object' && !Array.isArray(result)) {
 		const record = result as Record<string, unknown>

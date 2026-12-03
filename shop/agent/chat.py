@@ -2,10 +2,15 @@
 
 The conversation, the model and the confirmations live in agent_commerce; these endpoints
 keep the names the page calls, check the caller manages the store, and delegate.
+
+The AI assistant settings endpoints (``get_ai_settings``, ``save_ai_settings``, ``ai_spend``)
+add no check of their own: agent_commerce's ``can_manage_settings`` (Shop Manager or System
+Manager) is the one gate, so Shop and Desk can never disagree about who may change the key.
 """
 
 import frappe
 from frappe import _
+from frappe.rate_limiter import rate_limit
 
 from shop.api import only_managers
 
@@ -59,3 +64,27 @@ def list_sessions() -> list[dict]:
 	"""The caller's assistant conversations, newest first."""
 	only_managers()
 	return delegate("list_conversations")
+
+
+# The settings endpoints take agent_commerce's own budgets: readers 120 a minute, the save 30.
+@frappe.whitelist()
+@rate_limit(limit=120, seconds=60, user_based=True)
+def get_ai_settings() -> dict:
+	"""The shop's AI account, budget and brand voice; the API keys only as ``*_set`` flags."""
+	return delegate("get_settings")
+
+
+@frappe.whitelist(methods=["POST"])
+@rate_limit(limit=30, seconds=60, user_based=True)
+def save_ai_settings(
+	values: str | dict, api_key: str | None = None, fallback_api_key: str | None = None
+) -> dict:
+	"""Save the AI assistant settings. A key left out (None) is kept, "" removes it."""
+	return delegate("save_settings", values=values, api_key=api_key, fallback_api_key=fallback_api_key)
+
+
+@frappe.whitelist()
+@rate_limit(limit=120, seconds=60, user_based=True)
+def ai_spend() -> dict:
+	"""What the store assistant has cost: the last 24 hours against the cap, and this month."""
+	return delegate("spend")

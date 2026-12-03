@@ -28,6 +28,8 @@ class TestAgentStatus(IntegrationTestCase):
 			# call, so stub only the lookup Shop makes and let every other name through.
 			if name == "agent_commerce.api.status":
 				return lambda: reported
+			if name == CAN_MANAGE:
+				return lambda: True
 			return real_get_attr(name, *args, **kwargs)
 
 		with (
@@ -40,19 +42,31 @@ class TestAgentStatus(IntegrationTestCase):
 		self.assertEqual(len(status_lookups), 1)
 		server_time = status.pop("server_time")
 		self.assertTrue(server_time)
-		self.assertEqual(status, {**reported, "can_configure": "System Manager" in frappe.get_roles()})
+		self.assertEqual(status, {**reported, "can_configure": True})
 
-	def test_status_says_who_may_open_support_bot_settings(self):
+	def test_can_configure_is_agent_commerces_settings_gate(self):
+		"""The page links to Settings → AI assistant only when agent_commerce would let the
+		caller save there; with the app absent there is nothing to configure."""
 		without = [app for app in frappe.get_installed_apps() if app != "agent_commerce"]
-
 		with patch("frappe.get_installed_apps", return_value=without):
-			with patch("frappe.get_roles", return_value=["Shop Manager"]):
-				manager = get_agent_status()
-			with patch("frappe.get_roles", return_value=["Shop Manager", "System Manager"]):
-				admin = get_agent_status()
+			self.assertFalse(get_agent_status()["can_configure"])
 
-		self.assertFalse(manager["can_configure"])
-		self.assertTrue(admin["can_configure"])
+		with_ac = [*frappe.get_installed_apps(), "agent_commerce"]
+		real_get_attr = frappe.get_attr
+		for allowed in (True, False):
+
+			def get_attr(name, *args, allowed=allowed, **kwargs):
+				if name == "agent_commerce.api.status":
+					return lambda: {"installed": True, "ready": False, "reason": "no_key"}
+				if name == CAN_MANAGE:
+					return lambda: allowed
+				return real_get_attr(name, *args, **kwargs)
+
+			with (
+				patch("frappe.get_installed_apps", return_value=with_ac),
+				patch("shop.agent.setup.frappe.get_attr", side_effect=get_attr),
+			):
+				self.assertIs(get_agent_status()["can_configure"], allowed)
 
 	def test_a_system_manager_without_shop_manager_is_told_why(self):
 		"""Shop lets a System Manager in; agent_commerce refuses them with a 403 (final review M1)."""
@@ -89,9 +103,10 @@ class TestAgentStatus(IntegrationTestCase):
 		finally:
 			frappe.set_user("Administrator")
 		self.assertNotEqual(status["reason"], "not_store_manager")
-		self.assertFalse(status["can_configure"])
+		self.assertTrue(status["can_configure"], "a Shop Manager sets up the shop's AI account")
 
 
+CAN_MANAGE = "agent_commerce.desk_permission.can_manage_settings"
 SYSTEM_ONLY = "agent-status-sysman@example.test"
 SHOP_ONLY = "agent-status-shopman@example.test"
 
