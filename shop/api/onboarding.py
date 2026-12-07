@@ -23,7 +23,7 @@ def get_state() -> dict:
 def gateway_accounts() -> list[dict]:
 	return frappe.get_all(
 		"Payment Gateway Account",
-		fields=["name", "payment_gateway", "currency", "is_default"],
+		fields=["name", "parent as payment_gateway", "currency", "is_default"],
 	)
 
 

@@ -33,7 +33,7 @@ def get_settings() -> dict:
 			"currency": settings.currency,
 			"active_theme": settings.active_theme,
 			"gateway_accounts": frappe.get_all(
-				"Payment Gateway Account", fields=["name", "payment_gateway", "currency"]
+				"Payment Gateway Account", fields=["name", "parent as payment_gateway", "currency"]
 			),
 			"tax_templates": frappe.get_all("Sales Taxes and Charges Template", pluck="name"),
 			"income_accounts": frappe.get_all(
