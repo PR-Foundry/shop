@@ -82,7 +82,11 @@ def listing_filters(form, collections) -> list[dict]:
 	def option(label, param, value):
 		current = form.get(param)
 		active = (current or "") == (value or "")
-		return {"label": label, "url": filter_url(form, {param: value}), "active": "true" if active else "false"}
+		return {
+			"label": label,
+			"url": filter_url(form, {param: value}),
+			"active": "true" if active else "false",
+		}
 
 	from frappe.utils import fmt_money
 
@@ -112,7 +116,9 @@ def listing_filters(form, collections) -> list[dict]:
 		},
 		{
 			"label": "Sort",
-			"options": [option(label, "sort", None if key == "ranking" else key) for key, label in SORT_OPTIONS],
+			"options": [
+				option(label, "sort", None if key == "ranking" else key) for key, label in SORT_OPTIONS
+			],
 		},
 	]
 
@@ -131,9 +137,22 @@ def filter_url(form, changes: dict) -> str:
 	return "/products" + (f"?{urlencode(params)}" if params else "")
 
 
+def _route_slug(doctype: str) -> str | None:
+	"""The ``:slug`` of the page being rendered; in Builder's editor, a sample.
+
+	The live route always carries a slug. Builder's editor renders the page with
+	no route value until one is set on its ``:slug`` chip, and the page's data
+	script would then ask for ``None`` (framework#411). A published record stands
+	in for the preview; with none, the caller's own "not found" applies.
+	"""
+	return frappe.form_dict.slug or frappe.db.get_value(
+		doctype, {"published": 1}, "slug", order_by="modified desc"
+	)
+
+
 @frappe.whitelist(allow_guest=True)
 def product_page() -> dict:
-	detail = product.get_product(frappe.form_dict.slug)
+	detail = product.get_product(_route_slug("Shop Product"))
 	detail["image"] = detail["images"][0]["image"] if detail["images"] else None
 	detail["buy_item_code"] = detail.get("default_item_code") or detail["item"]
 	detail["description_text"] = frappe.utils.strip_html(detail.get("description") or "")
@@ -168,7 +187,7 @@ def related_products(detail: dict) -> list:
 
 @frappe.whitelist(allow_guest=True)
 def collection_page() -> dict:
-	slug = frappe.form_dict.slug
+	slug = _route_slug("Shop Collection")
 	collection = frappe.db.get_value(
 		"Shop Collection",
 		{"slug": slug, "published": 1},
