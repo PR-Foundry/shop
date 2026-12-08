@@ -143,7 +143,8 @@ def _route_slug(doctype: str) -> str | None:
 	The live route always carries a slug. Builder's editor renders the page with
 	no route value until one is set on its ``:slug`` chip, and the page's data
 	script would then ask for ``None`` (framework#411). A published record stands
-	in for the preview; with none, the caller's own "not found" applies.
+	in for the preview; with none, ``None``, and the caller renders the page with
+	only the store's details.
 	"""
 	return frappe.form_dict.slug or frappe.db.get_value(
 		doctype, {"published": 1}, "slug", order_by="modified desc"
@@ -152,7 +153,10 @@ def _route_slug(doctype: str) -> str | None:
 
 @frappe.whitelist(allow_guest=True)
 def product_page() -> dict:
-	detail = product.get_product(_route_slug("Shop Product"))
+	slug = _route_slug("Shop Product")
+	if not slug:
+		return {"store": store_details()}
+	detail = product.get_product(slug)
 	detail["image"] = detail["images"][0]["image"] if detail["images"] else None
 	detail["buy_item_code"] = detail.get("default_item_code") or detail["item"]
 	detail["description_text"] = frappe.utils.strip_html(detail.get("description") or "")
@@ -188,6 +192,8 @@ def related_products(detail: dict) -> list:
 @frappe.whitelist(allow_guest=True)
 def collection_page() -> dict:
 	slug = _route_slug("Shop Collection")
+	if not slug:
+		return {"store": store_details()}
 	collection = frappe.db.get_value(
 		"Shop Collection",
 		{"slug": slug, "published": 1},
@@ -221,6 +227,10 @@ def checkout_page() -> dict:
 @frappe.whitelist(allow_guest=True)
 def order_confirmation() -> dict:
 	form = frappe.form_dict
+	if not form.order_id:
+		# Builder's editor renders this page before an :order_id is chosen; an order is a
+		# customer's own, so no stand-in is picked: the page shows only the store (framework#411).
+		return {"store": store_details()}
 	return {
 		"store": store_details(),
 		"order": orders.get_order_summary(form.order_id, form.get("token")),

@@ -5,6 +5,8 @@ The live route always carries a slug; the editor renders the page before one is 
 page (a published record stands in) rather than failing the whole editor preview.
 """
 
+from unittest.mock import patch
+
 import frappe
 from frappe.tests import IntegrationTestCase
 
@@ -41,3 +43,14 @@ class TestPageDataPreview(IntegrationTestCase):
 		frappe.local.form_dict.slug = "no-such-product"
 		with self.assertRaises(frappe.DoesNotExistError):
 			page_data.product_page()
+
+	def test_with_nothing_published_the_pages_render_with_only_the_store(self):
+		with patch("shop.storefront.page_data._route_slug", return_value=None):
+			self.assertEqual(set(page_data.product_page()), {"store"})
+			self.assertEqual(set(page_data.collection_page()), {"store"})
+
+	def test_order_confirmation_without_an_order_id_reads_no_order(self):
+		with patch("shop.storefront.orders.get_order_summary") as summary:
+			data = page_data.order_confirmation()
+		summary.assert_not_called()
+		self.assertEqual(set(data), {"store"})
