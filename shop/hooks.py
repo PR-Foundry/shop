@@ -57,5 +57,19 @@ before_tests = "shop.install.before_tests"
 # Imported only by agent_commerce, which registers these as the store assistant's tools.
 agent_commerce_tools = ["shop.agent.tools"]
 
+# Builder page scripts may frappe.call only these (builder fork patch, framework#411): server
+# scripts stay disabled, so the generated pages cannot rely on stock safe_exec.
+builder_page_data_methods = [
+	"shop.storefront.page_data.account_orders",
+	"shop.storefront.page_data.basic",
+	"shop.storefront.page_data.cart_page",
+	"shop.storefront.page_data.checkout_page",
+	"shop.storefront.page_data.collection_page",
+	"shop.storefront.page_data.home",
+	"shop.storefront.page_data.listing",
+	"shop.storefront.page_data.order_confirmation",
+	"shop.storefront.page_data.product_page",
+]
+
 export_python_type_annotations = True
 require_type_annotated_api_methods = True
