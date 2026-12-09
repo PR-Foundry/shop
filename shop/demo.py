@@ -400,6 +400,10 @@ def create_items():
 		item_code = demo_item_code(product)
 		if frappe.db.exists("Item", item_code):
 			enable_item_tree(item_code)
+			# A teardown that could not delete every variant (some were on orders) leaves a
+			# partial tree; fill in what it did delete rather than serving 5 of 6 variants.
+			if product.get("variants"):
+				create_variants(frappe.get_doc("Item", item_code), product)
 			continue
 		item = frappe.get_doc(
 			{
@@ -427,10 +431,12 @@ def enable_item_tree(item_code):
 
 
 def create_variants(template, product):
-	from erpnext.controllers.item_variant import create_variant
+	from erpnext.controllers.item_variant import create_variant, find_variant
 
 	for size in product["variants"]["Size"]:
 		for colour in product["variants"]["Colour"]:
+			if find_variant(template.name, {"Size": size, "Colour": colour}):
+				continue
 			variant = create_variant(template.name, {"Size": size, "Colour": colour})
 			variant.insert(ignore_permissions=True)
 
