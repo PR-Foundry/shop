@@ -716,6 +716,27 @@ class TestFulfilmentClaim(_QuotesCase):
 		self.assertEqual(orders.shipment_summary(order).tracking_number, "T396")
 
 
+	def test_a_provider_that_fails_does_not_hand_a_ruled_order_to_another(self):
+		"""Mutation: provider_claiming returns None when a provider errored (the order goes
+		to the store default, the wrong courier for a shopper who paid for delivery)."""
+		# The setUp registry has the claiming courier too: it is the one that is "down" here,
+		# so nothing answers for the order but a provider that errors.
+		claim_patch = patch.object(ClaimingProvider, "claims_order", return_value=False)
+		claim_patch.start()
+		self.addCleanup(claim_patch.stop)
+		shopper = self._website_user()
+		self._cart_as(shopper)
+		self._ruled(RULE_AMOUNT)
+		order = self._place(shopper, shipping_option=RULED, shipping_amount=RULE_AMOUNT)["sales_order"]
+
+		with self.assertRaises(frappe.ValidationError):
+			fulfillment_service.send(order)
+		frappe.clear_messages()
+
+		self.assertFalse(frappe.db.exists("Shop Fulfillment", {"sales_order": order}))
+		self.assertEqual(ClaimingProvider.sent, [])
+
+
 class TestAddressMatch(_QuotesCase):
 	def test_an_address_in_another_country_is_not_reused(self):
 		"""Review M6. Mutation: match on line, city and postal code only (a door delivery

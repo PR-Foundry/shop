@@ -6,6 +6,7 @@ register their own by adding to the `shop_fulfillment_providers` hook.
 """
 
 import frappe
+from frappe import _
 
 STATUSES = ("Pending", "Accepted", "Shipped", "Delivered", "Cancelled", "Failed")
 
@@ -76,14 +77,28 @@ def available() -> list[dict]:
 
 
 def provider_claiming(order) -> str | None:
-	"""The one provider that claims this order, if any (PR-Foundry/framework#396)."""
+	"""The one provider that claims this order, if any (PR-Foundry/framework#396).
+
+	A provider that fails while deciding is passed over so it cannot stop other orders being
+	sent (review M5), unless the shopper chose a delivery for this order (a Shipping Rule is on
+	it) and no other provider claimed it: then the failed provider may be the one the shopper
+	paid, and handing the order to the store default would book the wrong courier. The send
+	fails instead and stays unsent, so it can be retried once the provider is back.
+	"""
+	failed = []
 	for key in sorted(registry()):
-		# Providers are duck-typed by contract: one without claims_order, or one that fails,
-		# must not stop every other order from being sent (review M5).
+		# Providers are duck-typed by contract: one without claims_order must not stop the rest.
 		try:
 			claims = getattr(get_provider(key), "claims_order", None)
 			if claims and claims(order):
 				return key
 		except Exception:
+			failed.append(key)
 			frappe.log_error(title="Shop fulfilment provider failed to answer claims_order", message=key)
+	if failed and order.get("shipping_rule"):
+		frappe.throw(
+			_(
+				"Could not tell which courier this delivery belongs to ({0} did not answer). Try again shortly."
+			).format(", ".join(failed))
+		)
 	return None
