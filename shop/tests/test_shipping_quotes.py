@@ -245,13 +245,14 @@ class TestQuotes(_QuotesCase):
 
 	def test_a_changed_price_is_refused_before_anything_is_written(self):
 		"""Mutations: charge the fresh quote without comparing; compare after the Customer
-		is created; accept a missing shipping_amount."""
+		is created; accept a missing shipping_amount; refuse with a plain ValidationError
+		(storefront.js re-quotes only on ShippingPriceChanged, PR-Foundry/framework#396)."""
 		shopper = self._website_user()
 		self._cart_as(shopper)
 		customers = frappe.db.count("Customer")
 
 		for shown in (COURIER_AMOUNT - 5, None):
-			with self.assertRaises(frappe.ValidationError):
+			with self.assertRaises(checkout.ShippingPriceChanged):
 				self._place(shopper, shipping_option=COURIER, shipping_amount=shown)
 
 		self.assertEqual(frappe.db.count("Customer"), customers)
@@ -406,7 +407,7 @@ class TestQuotes(_QuotesCase):
 		"""Review M9. Mutation: charge shop:flat whatever the page showed."""
 		shopper = self._website_user()
 		self._cart_as(shopper)
-		with self.assertRaises(frappe.ValidationError):
+		with self.assertRaises(checkout.ShippingPriceChanged):
 			self._place(shopper, shipping_option=cart_module.FLAT_OPTION, shipping_amount=SHIPPING - 1)
 		frappe.clear_messages()
 		order = self._place(shopper, shipping_option=cart_module.FLAT_OPTION, shipping_amount=SHIPPING)

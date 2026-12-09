@@ -215,7 +215,13 @@ def search_pickup_points(option: str, query: str | None = None, lat: float | Non
 
 SHIPPING_CHOICE_REQUIRED = "Choose a delivery option."
 NO_DELIVERY = "We can't deliver to this address online right now. Please contact the shop."
-SHIPPING_PRICE_CHANGED = "The delivery price changed from {0} to {1}. Please check it and place your order again."
+SHIPPING_PRICE_CHANGED = (
+	"The delivery price changed from {0} to {1}. The new price is shown now; please check it and place your order again."
+)
+
+
+class ShippingPriceChanged(frappe.ValidationError):
+	"""The quote no longer matches the price the page showed; storefront.js re-quotes on it."""
 
 
 def resolve_shipping(cart, customer: dict, address: dict, shipping_option, pickup_point, shipping_amount) -> dict | None:
@@ -261,6 +267,7 @@ def _refuse_changed_price(shown, amount) -> None:
 	frappe.throw(
 		_(SHIPPING_PRICE_CHANGED).format(pricing.format_amount(shown or 0), pricing.format_amount(amount)),
 		title=_("Delivery price changed"),
+		exc=ShippingPriceChanged,
 	)
 
 

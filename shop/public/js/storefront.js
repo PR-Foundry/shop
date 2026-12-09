@@ -36,7 +36,13 @@
 			body: JSON.stringify(args || {}),
 		});
 		const body = await response.json();
-		if (!response.ok) throw new Error(serverMessage(body));
+		if (!response.ok) {
+			const error = new Error(serverMessage(body));
+			// The server's exception class, so a caller can recover from one refusal it
+			// understands (a re-priced delivery) instead of matching message text.
+			error.excType = body.exc_type || "";
+			throw error;
+		}
 		return body.message;
 	}
 
@@ -328,8 +334,13 @@
 			});
 			window.location.href = result.payment_url || result.confirmation_url;
 		} catch (error) {
-			showError(error.message);
 			if (submit) submit.disabled = false;
+			if (error.excType === "ShippingPriceChanged") {
+				// The page sent the price it showed and the server refused it; re-quote so
+				// the new price is on the page and the next attempt sends it (PR-Foundry/framework#396).
+				await loadShippingOptions();
+			}
+			showError(error.message);
 		}
 	}
 
@@ -502,7 +513,8 @@
 
 	// Delivery options from shop_shipping_quotes providers (PR-Foundry/framework#396).
 	// Nothing renders on a store with no provider: the flat rate stays as it was.
-	const shipping = { options: [], chosen: null, pickupPoint: null, pickupName: "", timer: null };
+	// seq numbers each quote request; only the latest one's answer is applied.
+	const shipping = { options: [], chosen: null, pickupPoint: null, pickupName: "", timer: null, seq: 0 };
 
 	function shippingChoice() {
 		const option = shipping.options.find((o) => o.key === shipping.chosen);
@@ -560,6 +572,7 @@
 		["address_line1", "address_line2", "city", "state", "country", "pincode"].forEach((field) => {
 			address[field] = checkoutField(field);
 		});
+		const seq = ++shipping.seq;
 		let result;
 		try {
 			result = await call("shop.storefront.checkout.get_shipping_options", {
@@ -568,9 +581,11 @@
 				pickup_point: shipping.pickupPoint,
 			});
 		} catch (error) {
-			showError(error.message);
+			if (seq === shipping.seq) showError(error.message);
 			return;
 		}
+		// A slower, older quote (an address typed since) must not overwrite a newer one.
+		if (seq !== shipping.seq) return;
 		if (!result.providers) return;
 		shipping.options = result.options || [];
 		shipping.unavailable = result.unavailable || "";
