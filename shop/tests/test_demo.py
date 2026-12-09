@@ -21,6 +21,23 @@ class TestDemo(IntegrationTestCase):
 			demo.setup(with_coupon=False)
 		create_coupon.assert_not_called()
 
+	def test_setup_refills_a_variant_a_partial_teardown_deleted(self):
+		"""Mutation: create_items skips an existing template without refilling its variants."""
+		demo.setup()
+		frappe.delete_doc("Item", "SHOP-DEMO-002-L-OLV", ignore_permissions=True, force=True)
+		self.assertEqual(frappe.db.count("Item", {"variant_of": "SHOP-DEMO-002"}), 5)
+		demo.setup()
+		self.assertEqual(frappe.db.count("Item", {"variant_of": "SHOP-DEMO-002"}), 6)
+
+	def test_onboarding_demo_load_leaves_out_the_public_coupon(self):
+		"""Mutation: drop with_coupon=False (a manager's wizard run on a live store publishes
+		a storewide WELCOME10 10% code)."""
+		from shop.api import onboarding
+
+		with patch.object(onboarding.frappe, "enqueue") as enqueue:
+			onboarding.load_demo_data()
+		self.assertIs(enqueue.call_args.kwargs.get("with_coupon"), False)
+
 	def test_variant_templates(self):
 		for template in ("SHOP-DEMO-001", "SHOP-DEMO-002"):
 			variants = frappe.get_all("Item", filters={"variant_of": template})

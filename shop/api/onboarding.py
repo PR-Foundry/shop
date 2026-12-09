@@ -50,7 +50,9 @@ def setup_store(store_name: str, store_logo: str | None = None) -> None:
 @frappe.whitelist(methods=["POST"])
 def load_demo_data() -> None:
 	frappe.only_for(("Shop Manager", "System Manager"))
-	frappe.enqueue("shop.demo.setup", queue="long", job_id="shop-demo-setup")
+	# No WELCOME10: a manager runs this on a real store, and its public 10% code would
+	# discount the real catalogue too.
+	frappe.enqueue("shop.demo.setup", queue="long", job_id="shop-demo-setup", with_coupon=False)
 
 
 @frappe.whitelist(methods=["POST"])
