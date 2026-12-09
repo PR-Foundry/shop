@@ -795,6 +795,27 @@ class TestFulfilmentClaim(_QuotesCase):
 		self.assertEqual(frappe.db.get_value("Shop Fulfillment", name, "provider"), "manual")
 		self.assertEqual(len(self._logs("Shop fulfilment provider failed to answer claims_order")), 1)
 
+	def test_a_failing_provider_blocks_a_ruled_order_with_no_recorded_option(self):
+		"""framework#415 review: an order made in Desk with a Shipping Rule records no option,
+		so a provider that is down may own it and the store default must not book it.
+		Mutation: _may_belong_to returns False when no option is recorded."""
+		claim_patch = patch.object(ClaimingProvider, "claims_order", return_value=False)
+		claim_patch.start()
+		self.addCleanup(claim_patch.stop)
+		shopper = self._website_user()
+		self._cart_as(shopper)
+		self._ruled(RULE_AMOUNT)
+		_provider["options"][0]["key"] = STORE_RULED
+		order = self._place(shopper, shipping_option=STORE_RULED, shipping_amount=RULE_AMOUNT)["sales_order"]
+		# A Desk-made order: no cart records the shopper's choice.
+		frappe.db.set_value("Shop Cart", {"sales_order": order}, "shipping_option", None)
+
+		with self.assertRaises(frappe.ValidationError):
+			fulfillment_service.send(order)
+		frappe.clear_messages()
+
+		self.assertFalse(frappe.db.exists("Shop Fulfillment", {"sales_order": order}))
+
 
 class TestAddressMatch(_QuotesCase):
 	def test_an_address_in_another_country_is_not_reused(self):
