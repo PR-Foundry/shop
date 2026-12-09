@@ -571,7 +571,9 @@
 		shipping.timer = setTimeout(loadShippingOptions, 400);
 	}
 
-	// Resolves false when the quote request itself failed (and its error was shown).
+	// Resolves false only when the quote request failed and its own error was shown. A failed
+	// quote overtaken by a newer one shows nothing and resolves true, so a caller with its own
+	// message to give still gives it (framework#415).
 	async function loadShippingOptions() {
 		const form = document.querySelector('[data-shop="checkout-form"]');
 		if (!form) return true;
@@ -588,7 +590,8 @@
 				pickup_point: shipping.pickupPoint,
 			});
 		} catch (error) {
-			if (seq === shipping.seq) showError(error.message);
+			if (seq !== shipping.seq) return true;
+			showError(error.message);
 			return false;
 		}
 		// A slower, older quote (an address typed since) must not overwrite a newer one.

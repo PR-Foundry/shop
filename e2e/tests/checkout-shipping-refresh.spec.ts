@@ -120,6 +120,42 @@ test.describe("checkout delivery price", () => {
 		await expect(page.locator('[data-shop="error"]')).not.toContainText("R 70.00");
 	});
 
+	test("a re-quote that fails after the shopper typed again still says the price changed", async ({ page }) => {
+		// framework#415: the failed re-quote is stale (a newer quote is running), so it shows
+		// nothing of its own; the refusal must still be explained rather than left silent.
+		await stubPage(page);
+		const pending: Array<() => Promise<void>> = [];
+		await page.route(`${ORIGIN}/api/method/shop.storefront.checkout.get_shipping_options`, (route) => {
+			if (pending.length === 0) {
+				pending.push(async () => undefined);
+				return json(route, quote([option("courier", 40)]));
+			}
+			const failing = pending.length === 1; // the re-quote after the refusal fails
+			pending.push(() =>
+				failing
+					? json(route, { _server_messages: JSON.stringify([JSON.stringify({ message: "The courier did not answer." })]) }, 417)
+					: json(route, quote([option("courier", 70)]))
+			);
+		});
+		await page.route(`${ORIGIN}/api/method/shop.storefront.checkout.place_order`, (route) =>
+			json(route, priceChangedRefusal(40, 70), 417)
+		);
+
+		await page.goto(`${ORIGIN}/checkout`);
+		await expect(page.locator(".shop-shipping-price").first()).toHaveText("R 40.00");
+		await page.locator('[type="submit"]').click();
+		await expect.poll(() => pending.length).toBe(2); // the re-quote after the refusal, held
+		await page.locator('[name="pincode"]').fill("7700");
+		await page.locator('[name="pincode"]').dispatchEvent("change");
+		await expect.poll(() => pending.length).toBe(3); // the shopper's newer quote, held
+
+		await pending[1](); // the re-quote fails, now stale
+		await expect(page.locator('[data-shop="error"]')).toContainText("R 70.00");
+		await expect(page.locator('[data-shop="error"]')).not.toContainText("The courier did not answer.");
+		await pending[2]();
+		await expect(page.locator(".shop-shipping-price").first()).toHaveText("R 70.00");
+	});
+
 	test("an older quote that answers last does not overwrite a newer one", async ({ page }) => {
 		await stubPage(page);
 		const pending: Array<() => Promise<void>> = [];
