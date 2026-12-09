@@ -100,6 +100,26 @@ test.describe("checkout delivery price", () => {
 		expect(sent).toEqual([50, 70]);
 	});
 
+	test("a failed re-quote keeps its own error rather than the price-changed message", async ({ page }) => {
+		await stubPage(page);
+		let quotes = 0;
+		await page.route(`${ORIGIN}/api/method/shop.storefront.checkout.get_shipping_options`, (route) => {
+			quotes += 1;
+			if (quotes === 1) return json(route, quote([option("courier", 40)]));
+			return json(route, { _server_messages: JSON.stringify([JSON.stringify({ message: "The courier did not answer." })]) }, 417);
+		});
+		await page.route(`${ORIGIN}/api/method/shop.storefront.checkout.place_order`, (route) =>
+			json(route, priceChangedRefusal(40, 70), 417)
+		);
+
+		await page.goto(`${ORIGIN}/checkout`);
+		await expect(page.locator(".shop-shipping-price").first()).toHaveText("R 40.00");
+		await page.locator('[type="submit"]').click();
+		await expect.poll(() => quotes).toBe(2);
+		await expect(page.locator('[data-shop="error"]')).toContainText("The courier did not answer.");
+		await expect(page.locator('[data-shop="error"]')).not.toContainText("R 70.00");
+	});
+
 	test("an older quote that answers last does not overwrite a newer one", async ({ page }) => {
 		await stubPage(page);
 		const pending: Array<() => Promise<void>> = [];

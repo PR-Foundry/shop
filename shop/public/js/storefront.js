@@ -50,7 +50,9 @@
 		try {
 			const messages = JSON.parse(body._server_messages || "[]");
 			if (messages.length) return JSON.parse(messages[0]).message.replace(/<[^>]+>/g, "");
-		} catch (e) {}
+		} catch (e) {
+			// A malformed server message falls through to the generic one below.
+		}
 		return "Something went wrong. Please try again.";
 	}
 
@@ -80,7 +82,9 @@
 		try {
 			const cart = await call("shop.storefront.cart.get_cart");
 			updateCartCount(cart.item_count || 0);
-		} catch (e) {}
+		} catch (e) {
+			// The count is cosmetic; a failed refresh leaves the old number.
+		}
 	}
 
 	async function addToCart(button) {
@@ -338,7 +342,9 @@
 			if (error.excType === "ShippingPriceChanged") {
 				// The page sent the price it showed and the server refused it; re-quote so
 				// the new price is on the page and the next attempt sends it (PR-Foundry/framework#396).
-				await loadShippingOptions();
+				// If the re-quote itself failed it has already shown why; the price-changed
+				// message would overwrite that with a claim the page can no longer back.
+				if (!(await loadShippingOptions())) return;
 			}
 			showError(error.message);
 		}
@@ -565,9 +571,10 @@
 		shipping.timer = setTimeout(loadShippingOptions, 400);
 	}
 
+	// Resolves false when the quote request itself failed (and its error was shown).
 	async function loadShippingOptions() {
 		const form = document.querySelector('[data-shop="checkout-form"]');
-		if (!form) return;
+		if (!form) return true;
 		const address = {};
 		["address_line1", "address_line2", "city", "state", "country", "pincode"].forEach((field) => {
 			address[field] = checkoutField(field);
@@ -582,11 +589,11 @@
 			});
 		} catch (error) {
 			if (seq === shipping.seq) showError(error.message);
-			return;
+			return false;
 		}
 		// A slower, older quote (an address typed since) must not overwrite a newer one.
-		if (seq !== shipping.seq) return;
-		if (!result.providers) return;
+		if (seq !== shipping.seq) return true;
+		if (!result.providers) return true;
 		shipping.options = result.options || [];
 		shipping.unavailable = result.unavailable || "";
 		if (!shipping.options.some((o) => o.key === shipping.chosen && o.amount != null)) {
@@ -594,6 +601,7 @@
 			shipping.chosen = first ? first.key : null;
 		}
 		renderShipping(shippingSection(form));
+		return true;
 	}
 
 	function renderShipping(section) {
