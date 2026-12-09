@@ -130,7 +130,7 @@ It returns a list of options, or an empty list:
 
 | Key | Meaning |
 |---|---|
-| `key` | unique and stable, namespaced by your app (`"courier_guy:door"`) |
+| `key` | unique and stable, namespaced by your app (`"courier_guy:door"`); when your app also books the delivery, the namespace is its `shop_fulfillment_providers` key (`courier_guy`) |
 | `label` | what the shopper reads |
 | `amount` | the charge in the order currency, or `None` when this cart or address cannot use it; never `0` for "unavailable" (that reads as free) |
 | `message` | why it is unavailable, or a note on the price |
@@ -174,7 +174,10 @@ A provider that also books the delivery registers a `shop_fulfillment_providers`
 whose class answers `claims_order(order)` with `True` for its own orders; Shop's
 fulfilment then sends those orders to it whatever the store default is. The method is
 optional: a provider without it, or one that raises, is passed over (and logged), so it
-cannot stop other orders from being sent.
+cannot stop other orders from being sent. The one exception: when nothing claims an order
+whose Shipping Rule may be the failed provider's (its option key carries that provider's
+namespace, or the order was made outside checkout), the send is refused and can be retried,
+rather than booked with the store default.
 
 The checkout page builds every element from data with `textContent` and properties,
 never from an HTML string: a label, message or pickup-point name is shown as text

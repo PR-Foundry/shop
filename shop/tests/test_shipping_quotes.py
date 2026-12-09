@@ -25,6 +25,9 @@ SEARCH_PATH = "shop.tests.test_shipping_quotes.search_points"
 COURIER = "test396:courier"
 LOCKER = "test396:locker"
 RULED = "test396:ruled"
+# Quoted by the provider registered as "abroken396", and by an app with no fulfilment provider.
+BROKEN_RULED = "abroken396:ruled"
+STORE_RULED = "store396:own"
 COURIER_AMOUNT = 35
 LOCKER_AMOUNT = 28
 RULE_AMOUNT = 52
@@ -35,7 +38,13 @@ _provider = {"options": None, "calls": []}
 
 def provide_quotes(products, order_value, company, currency, price_list, address, phone, pickup_point):
 	_provider["calls"].append(
-		{"products": products, "order_value": order_value, "address": address, "phone": phone, "pickup_point": pickup_point}
+		{
+			"products": products,
+			"order_value": order_value,
+			"address": address,
+			"phone": phone,
+			"pickup_point": pickup_point,
+		}
 	)
 	if _provider["options"] is not None:
 		return _provider["options"]
@@ -182,7 +191,6 @@ class TestNoProvider(_QuotesCase):
 		self.assertEqual(order.grand_total, 2 * PRODUCT_RATE + SHIPPING)
 		self.assertFalse(order.shipping_rule)
 
-
 	def test_with_no_provider_an_unset_flat_rate_is_still_free(self):
 		"""Mutations: offer the flat option only when configured (a store with neither a
 		flat rate nor a provider could take no order); require a choice there."""
@@ -217,7 +225,9 @@ class TestQuotes(_QuotesCase):
 		self.assertTrue(by_key[COURIER]["formatted_total"])
 		self.assertTrue(by_key[LOCKER]["needs_pickup_point"])
 		for option in quotes["options"]:
-			self.assertEqual(set(option) - {"formatted_amount", "formatted_total"}, set(cart_module.PUBLIC_OPTION_FIELDS))
+			self.assertEqual(
+				set(option) - {"formatted_amount", "formatted_total"}, set(cart_module.PUBLIC_OPTION_FIELDS)
+			)
 		[call] = _provider["calls"]
 		self.assertEqual(call["order_value"], 2 * PRODUCT_RATE)
 		self.assertEqual(call["address"]["city"], ADDRESS["city"])
@@ -266,7 +276,9 @@ class TestQuotes(_QuotesCase):
 		with self.assertRaises(frappe.ValidationError):
 			self._place(shopper, shipping_option=LOCKER, shipping_amount=LOCKER_AMOUNT)
 
-		result = self._place(shopper, shipping_option=LOCKER, shipping_amount=LOCKER_AMOUNT, pickup_point="LK-1")
+		result = self._place(
+			shopper, shipping_option=LOCKER, shipping_amount=LOCKER_AMOUNT, pickup_point="LK-1"
+		)
 		self.assertEqual(_provider["calls"][-1]["pickup_point"], "LK-1")
 		order = frappe.get_doc("Sales Order", result["sales_order"])
 		self.assertEqual(checkout.shipping_charged(order), LOCKER_AMOUNT)
@@ -292,7 +304,8 @@ class TestQuotes(_QuotesCase):
 		self.assertTrue(payload["shipping_pending"])
 		self.assertNotEqual(payload["formatted_shipping"], "Free")
 		self.assertNotIn(
-			cart_module.FLAT_OPTION, [o["key"] for o in checkout.get_shipping_options(address=ADDRESS)["options"]]
+			cart_module.FLAT_OPTION,
+			[o["key"] for o in checkout.get_shipping_options(address=ADDRESS)["options"]],
 		)
 		with self.assertRaises(frappe.ValidationError):
 			self._place(shopper)
@@ -360,7 +373,8 @@ class TestQuotes(_QuotesCase):
 			self.skipTest("no plain-text Sales Order custom field on this site for the placed-order half")
 		_provider["options"][0]["order_fields"] = {custom[0]: "set by the provider"}
 		order = frappe.get_doc(
-			"Sales Order", self._place(shopper, shipping_option=RULED, shipping_amount=RULE_AMOUNT)["sales_order"]
+			"Sales Order",
+			self._place(shopper, shipping_option=RULED, shipping_amount=RULE_AMOUNT)["sales_order"],
 		)
 		self.assertEqual(order.get(custom[0]), "set by the provider")
 
@@ -411,7 +425,9 @@ class TestQuotes(_QuotesCase):
 			self._place(shopper, shipping_option=cart_module.FLAT_OPTION, shipping_amount=SHIPPING - 1)
 		frappe.clear_messages()
 		order = self._place(shopper, shipping_option=cart_module.FLAT_OPTION, shipping_amount=SHIPPING)
-		self.assertEqual(checkout.shipping_charged(frappe.get_doc("Sales Order", order["sales_order"])), SHIPPING)
+		self.assertEqual(
+			checkout.shipping_charged(frappe.get_doc("Sales Order", order["sales_order"])), SHIPPING
+		)
 
 	def test_a_guest_is_quoted_and_checks_out(self):
 		"""The allow_guest path (review note). Mutation: drop allow_guest from either endpoint."""
@@ -445,7 +461,9 @@ class TestShippingRuleOption(_QuotesCase):
 		rule = self._ruled(RULE_AMOUNT)
 
 		with self.gateway_patch:
-			result = self._place(shopper, payment_method="gateway", shipping_option=RULED, shipping_amount=RULE_AMOUNT)
+			result = self._place(
+				shopper, payment_method="gateway", shipping_option=RULED, shipping_amount=RULE_AMOUNT
+			)
 
 		order = frappe.get_doc("Sales Order", result["sales_order"])
 		self.assertEqual(order.shipping_rule, rule)
@@ -454,7 +472,9 @@ class TestShippingRuleOption(_QuotesCase):
 		)
 		self.assertEqual(order.grand_total, 2 * PRODUCT_RATE + RULE_AMOUNT)
 		self.assertEqual(
-			frappe.db.get_value("Payment Request", {"reference_name": order.name, "docstatus": 1}, "grand_total"),
+			frappe.db.get_value(
+				"Payment Request", {"reference_name": order.name, "docstatus": 1}, "grand_total"
+			),
 			2 * PRODUCT_RATE + RULE_AMOUNT,
 		)
 		self.assertNotEqual(orders.shipping_label(order), "Free")
@@ -487,7 +507,9 @@ class TestShippingRuleOption(_QuotesCase):
 
 		with patch.object(ShippingRule, "add_shipping_rule_to_tax_table", moves_on_submit):
 			with self.gateway_patch, self.assertRaises(frappe.ValidationError):
-				self._place(shopper, payment_method="gateway", shipping_option=RULED, shipping_amount=RULE_AMOUNT)
+				self._place(
+					shopper, payment_method="gateway", shipping_option=RULED, shipping_amount=RULE_AMOUNT
+				)
 		frappe.clear_messages()
 		self.assertTrue(self._logs(checkout.SHIPPING_NOT_CHARGED))
 
@@ -499,7 +521,12 @@ class TestShippingRuleOption(_QuotesCase):
 		order = frappe.get_doc("Sales Order", self._place(shopper)["sales_order"])
 		other = frappe.db.get_value(
 			"Account",
-			{"company": self.company, "is_group": 0, "root_type": "Income", "name": ["!=", self.shipping_account]},
+			{
+				"company": self.company,
+				"is_group": 0,
+				"root_type": "Income",
+				"name": ["!=", self.shipping_account],
+			},
 			"name",
 		)
 		frappe.db.set_single_value("Shop Settings", "shipping_account", other)
@@ -715,7 +742,6 @@ class TestFulfilmentClaim(_QuotesCase):
 		self.assertEqual(ClaimingProvider.sent, [order])
 		self.assertEqual(orders.shipment_summary(order).tracking_number, "T396")
 
-
 	def test_a_provider_that_fails_does_not_hand_a_ruled_order_to_another(self):
 		"""Mutation: provider_claiming returns None when a provider errored (the order goes
 		to the store default, the wrong courier for a shopper who paid for delivery)."""
@@ -727,7 +753,10 @@ class TestFulfilmentClaim(_QuotesCase):
 		shopper = self._website_user()
 		self._cart_as(shopper)
 		self._ruled(RULE_AMOUNT)
-		order = self._place(shopper, shipping_option=RULED, shipping_amount=RULE_AMOUNT)["sales_order"]
+		# The shopper's delivery was quoted by the provider that is down (framework#415:
+		# the option key's namespace is the provider that books it).
+		_provider["options"][0]["key"] = BROKEN_RULED
+		order = self._place(shopper, shipping_option=BROKEN_RULED, shipping_amount=RULE_AMOUNT)["sales_order"]
 
 		with self.assertRaises(frappe.ValidationError):
 			fulfillment_service.send(order)
@@ -735,6 +764,36 @@ class TestFulfilmentClaim(_QuotesCase):
 
 		self.assertFalse(frappe.db.exists("Shop Fulfillment", {"sales_order": order}))
 		self.assertEqual(ClaimingProvider.sent, [])
+
+	def test_a_failing_provider_does_not_block_a_flat_rate_order(self):
+		"""framework#415. Mutation: refuse whenever any provider failed."""
+		shopper = self._website_user()
+		self._cart_as(shopper)
+		order = self._place(shopper, shipping_option=cart_module.FLAT_OPTION, shipping_amount=SHIPPING)[
+			"sales_order"
+		]
+
+		name = fulfillment_service.send(order)
+
+		self.assertEqual(frappe.db.get_value("Shop Fulfillment", name, "provider"), "manual")
+
+	def test_a_failing_provider_does_not_block_a_rule_it_did_not_quote(self):
+		"""framework#415 (reopened review M5). The store's own delivery option books an ERPNext
+		Shipping Rule and is sent by the store default; a courier that is down must not stop
+		it. Mutation: refuse whenever a provider failed and the order has a Shipping Rule."""
+		claim_patch = patch.object(ClaimingProvider, "claims_order", return_value=False)
+		claim_patch.start()
+		self.addCleanup(claim_patch.stop)
+		shopper = self._website_user()
+		self._cart_as(shopper)
+		self._ruled(RULE_AMOUNT)
+		_provider["options"][0]["key"] = STORE_RULED
+		order = self._place(shopper, shipping_option=STORE_RULED, shipping_amount=RULE_AMOUNT)["sales_order"]
+
+		name = fulfillment_service.send(order)
+
+		self.assertEqual(frappe.db.get_value("Shop Fulfillment", name, "provider"), "manual")
+		self.assertEqual(len(self._logs("Shop fulfilment provider failed to answer claims_order")), 1)
 
 
 class TestAddressMatch(_QuotesCase):
@@ -812,7 +871,12 @@ class TestNoMarkupFromData(_QuotesCase):
 		path = os.path.join(os.path.dirname(cart_module.__file__), "..", "public", "js", "storefront.js")
 		with open(path) as handle:
 			source = handle.read()
-		for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "createContextualFragment"):
+		for sink in (
+			"innerHTML",
+			"outerHTML",
+			"insertAdjacentHTML",
+			"document.write",
+			"createContextualFragment",
+		):
 			self.assertNotIn(sink, source, sink)
 		self.assertIsNone(re.search(r"`[^`]*<[a-zA-Z/!]", source), "an HTML template string")
-

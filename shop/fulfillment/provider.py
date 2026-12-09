@@ -80,10 +80,11 @@ def provider_claiming(order) -> str | None:
 	"""The one provider that claims this order, if any (PR-Foundry/framework#396).
 
 	A provider that fails while deciding is passed over so it cannot stop other orders being
-	sent (review M5), unless the shopper chose a delivery for this order (a Shipping Rule is on
-	it) and no other provider claimed it: then the failed provider may be the one the shopper
-	paid, and handing the order to the store default would book the wrong courier. The send
-	fails instead and stays unsent, so it can be retried once the provider is back.
+	sent (review M5), unless the order's Shipping Rule may be that provider's (see
+	``_may_belong_to``) and no other provider claimed it: then handing the order to the store
+	default could book the wrong courier. The send fails instead and stays unsent, so it can be
+	retried once the provider is back. Orders on the flat rate, or on a rule another app
+	quoted, are sent as usual (framework#415).
 	"""
 	failed = []
 	for key in sorted(registry()):
@@ -95,10 +96,24 @@ def provider_claiming(order) -> str | None:
 		except Exception:
 			failed.append(key)
 			frappe.log_error(title="Shop fulfilment provider failed to answer claims_order", message=key)
-	if failed and order.get("shipping_rule"):
+	if failed and order.get("shipping_rule") and _may_belong_to(order, failed):
 		frappe.throw(
 			_(
 				"Could not tell which courier this delivery belongs to ({0} did not answer). Try again shortly."
 			).format(", ".join(failed))
 		)
 	return None
+
+
+def _may_belong_to(order, failed: list[str]) -> bool:
+	"""Whether the failed providers may own the delivery the shopper chose on this order.
+
+	Shop records the chosen option on the order's cart, and an option key is namespaced by
+	the provider that books it (``courier_guy:door`` is booked by ``courier_guy``;
+	``docs/hooks.md``). An order with no recorded option (made in Desk with a Shipping Rule)
+	cannot be told apart, so it is treated as possibly theirs.
+	"""
+	option = frappe.db.get_value("Shop Cart", {"sales_order": order.name}, "shipping_option")
+	if not option:
+		return True
+	return option.split(":", 1)[0] in failed
