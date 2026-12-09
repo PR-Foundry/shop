@@ -494,6 +494,28 @@ class TestSubmitControls(CheckoutIdentityTestCase):
 		customer.append("credit_limits", {"company": self.company, "credit_limit": credit_limit})
 		customer.save(ignore_permissions=True)
 
+	def _group_limit(self, credit_limit: float, bypass: int):
+		"""Move the Customer into a fresh Customer Group carrying the credit limit."""
+		root = frappe.db.get_value(
+			"Customer Group", {"is_group": 1, "parent_customer_group": ("in", ("", None))}, "name"
+		)
+		group = frappe.get_doc(
+			{
+				"doctype": "Customer Group",
+				"customer_group_name": f"Shop 388 Group {frappe.generate_hash(length=4)}",
+				"parent_customer_group": root,
+				"credit_limits": [
+					{
+						"company": self.company,
+						"credit_limit": credit_limit,
+						"bypass_credit_limit_check": bypass,
+					}
+				],
+			}
+		).insert(ignore_permissions=True)
+		frappe.db.set_value("Customer", self.customer, "customer_group", group.name)
+		frappe.clear_document_cache("Customer", self.customer)
+
 	def _place(self):
 		self._cart_as(self.shopper)
 		queued = len(frappe.local.message_log)
@@ -541,6 +563,27 @@ class TestSubmitControls(CheckoutIdentityTestCase):
 		result = self._place()
 
 		self.assertEqual(self._submitted_orders(), [result["sales_order"]])
+
+	def test_a_customer_group_bypass_is_honoured(self):
+		"""PR-Foundry/framework#388. Mutation: read the bypass from the Customer's own
+		Customer Credit Limit row only. ERPNext's SalesOrder.check_credit_limit asks
+		is_sales_order_credit_check_bypassed, which takes a Customer Group's limit and
+		its 'bypass at Sales Order' when the Customer has no limit of its own."""
+		self._group_limit(50, bypass=1)
+
+		result = self._place()
+
+		self.assertEqual(self._submitted_orders(), [result["sales_order"]])
+
+	def test_a_customer_group_limit_without_bypass_still_refuses(self):
+		"""Mutation: treat any Customer Group credit limit as bypassed."""
+		self._group_limit(50, bypass=0)
+
+		with self.assertRaises(frappe.ValidationError) as refused:
+			self._place()
+
+		self.assertEqual(str(refused.exception), checkout.CREDIT_LIMIT_REFUSAL)
+		self.assertEqual(self._submitted_orders(), [])
 
 	def test_an_authorization_rule_applies_to_the_shopper(self):
 		"""Mutations: drop the pre-submit Authorization Rule check (Administrator holds

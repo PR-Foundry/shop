@@ -625,23 +625,22 @@ def check_order_allowed(sales_order) -> None:
 
 	- check_credit_limit with extra_amount = this order's
 	  base_grand_total, which is exactly what get_customer_outstanding
-	  counts for the order once it is submitted; the Customer's own
-	  bypass_credit_limit_check is honoured as SalesOrder.check_credit_limit
-	  honours it;
+	  counts for the order once it is submitted; the bypass is decided by
+	  is_sales_order_credit_check_bypassed, the helper SalesOrder.check_credit_limit
+	  uses, so a Customer Group's 'bypass at Sales Order' counts as well as the
+	  Customer's own;
 	- Authorization Control.validate_approving_authority with the same
 	  arguments on_submit passes.
 
 	ERPNext's refusals name the Customer, its outstanding and the credit
 	controllers' email addresses. A shopper (often a guest) gets plain copy instead.
 	"""
-	from erpnext.selling.doctype.customer.customer import check_credit_limit
-
-	bypass = frappe.db.get_value(
-		"Customer Credit Limit",
-		{"parent": sales_order.customer, "parenttype": "Customer", "company": sales_order.company},
-		"bypass_credit_limit_check",
+	from erpnext.selling.doctype.customer.customer import (
+		check_credit_limit,
+		is_sales_order_credit_check_bypassed,
 	)
-	if not cint(bypass):
+
+	if not is_sales_order_credit_check_bypassed(sales_order.customer, sales_order.company):
 		_refuse_plainly(
 			lambda: check_credit_limit(
 				sales_order.customer, sales_order.company, extra_amount=sales_order.base_grand_total
