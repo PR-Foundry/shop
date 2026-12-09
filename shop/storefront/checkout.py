@@ -324,7 +324,7 @@ def confirmation_email_html(sales_order, confirmation_url: str) -> str:
 
 	settings = frappe.get_cached_doc("Shop Settings")
 	rows = "".join(
-		f"<tr><td style='padding:6px 0'>{frappe.utils.escape_html(row.item_name)} × {frappe.utils.cint(row.qty)}</td>"
+		f"<tr><td style='padding:6px 0'>{frappe.utils.escape_html(row.item_name)} × {frappe.utils.cint(row.qty)}</td>"  # noqa: RUF001 (a real multiplication sign in the email)
 		f"<td style='padding:6px 0;text-align:right'>{pricing.format_amount(row.amount)}</td></tr>"
 		for row in sales_order.items
 	)
@@ -527,7 +527,7 @@ def find_address(party: str, address: dict) -> str | None:
 def create_sales_order(cart, party: str, shipping_address, shipping: dict | None = None):
 	settings = frappe.get_cached_doc("Shop Settings")
 	cart_module.refresh_rates(cart)
-	coupon, discount = cart_module.applied_discount(
+	_coupon, discount = cart_module.applied_discount(
 		cart, sum(flt(row.rate) * flt(row.qty) for row in cart.items)
 	)
 	company_currency = frappe.get_cached_value("Company", settings.company, "default_currency")
