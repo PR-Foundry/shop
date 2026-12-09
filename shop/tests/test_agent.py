@@ -197,6 +197,14 @@ class TestAgentTools(IntegrationTestCase):
 		enqueue.assert_called_once()
 		self.assertIs(enqueue.call_args.kwargs.get("enqueue_after_commit"), True)
 
+	def test_sample_catalogue_leaves_out_the_public_coupon(self):
+		"""Mutation: drop with_coupon=False (a manager's approval on a live store publishes a
+		storewide WELCOME10 10% code)."""
+		tools = shop_tools()
+		with patch.object(tools.frappe, "enqueue") as enqueue:
+			tools.load_sample_catalog()
+		self.assertIs(enqueue.call_args.kwargs.get("with_coupon"), False)
+
 	def test_module_imports_without_agent_commerce(self):
 		# Hide agent_commerce from the import system and execute this file afresh: the module
 		# must not need the app at import time, or the absent-app tests could never run.

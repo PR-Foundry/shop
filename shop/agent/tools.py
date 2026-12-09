@@ -296,7 +296,14 @@ def setup_progress() -> list:
 def load_sample_catalog() -> str:
 	"""Fill an empty store with sample products, collections and reviews to try things out."""
 	# After the commit: a failed or rolled-back approval must not have started the job.
-	frappe.enqueue("shop.demo.setup", queue="long", job_id="shop-demo-setup", enqueue_after_commit=True)
+	# No WELCOME10: its public 10% code would discount the shopper's real catalogue too.
+	frappe.enqueue(
+		"shop.demo.setup",
+		queue="long",
+		job_id="shop-demo-setup",
+		enqueue_after_commit=True,
+		with_coupon=False,
+	)
 	return "Sample catalog is being created. It appears in a few seconds."
 
 

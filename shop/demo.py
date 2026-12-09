@@ -145,7 +145,13 @@ REVIEWERS = [
 ]
 
 
-def setup(force: bool = False):
+def setup(force: bool = False, with_coupon: bool = True):
+	"""Create the sample catalog. ``with_coupon=False`` leaves out WELCOME10.
+
+	The coupon is a storewide 10% Grand Total rule with a public code: harmless on a demo
+	site, a giveaway on a live catalogue. The agent tool that loads the sample on a store
+	that may already be live passes False.
+	"""
 	settings = ensure_settings()
 	create_attributes()
 	create_items()
@@ -158,7 +164,8 @@ def setup(force: bool = False):
 	create_reviews()
 	set_collection_images()
 	drain_out_of_stock(settings.default_warehouse, settings.company)
-	create_coupon(settings.company)
+	if with_coupon:
+		create_coupon(settings.company)
 
 
 def set_variant_images():

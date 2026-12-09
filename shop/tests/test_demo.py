@@ -1,3 +1,5 @@
+from unittest.mock import patch
+
 import frappe
 from frappe.tests import IntegrationTestCase
 
@@ -12,6 +14,12 @@ class TestDemo(IntegrationTestCase):
 		demo.setup()
 		self.assertEqual(frappe.db.count("Shop Product"), len(demo.PRODUCTS))
 		self.assertEqual(frappe.db.count("Shop Collection"), len(demo.COLLECTIONS))
+
+	def test_setup_without_the_coupon_creates_none(self):
+		"""Mutation: setup ignores with_coupon (the agent's sample load publishes WELCOME10)."""
+		with patch.object(demo, "create_coupon") as create_coupon:
+			demo.setup(with_coupon=False)
+		create_coupon.assert_not_called()
 
 	def test_variant_templates(self):
 		for template in ("SHOP-DEMO-001", "SHOP-DEMO-002"):
