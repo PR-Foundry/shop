@@ -8,8 +8,8 @@ that adds lines to the Sales Order (returnables' deposits) added them only there
 so the shopper paid more than the cart showed.
 
 Self-contained: the fixtures are built here and do not rely on Shop's demo data
-(``before_tests``). Each test runs inside a savepoint with ``frappe.db.commit``
-suppressed, so the tearDown rollback undoes every row; Shop Settings is restored by
+(``before_tests``). Each test runs inside a savepoint (``frappe.db.commit`` is not
+patched: nothing here commits), so the tearDown rollback undoes every row; Shop Settings is restored by
 that rollback and its cached copy is dropped afterwards (STANDARD §5.5).
 
 Each test names the mutation it fails against.
@@ -48,11 +48,8 @@ class CheckoutIdentityTestCase(IntegrationTestCase):
 	def setUp(self):
 		super().setUp()
 		frappe.set_user("Administrator")
-		# Cleanups run last-in first-out: rollback, un-patch commit, drop the cache.
+		# Cleanups run last-in first-out: rollback, drop the cache.
 		self.addCleanup(frappe.clear_document_cache, "Shop Settings", "Shop Settings")
-		commit_patcher = patch("frappe.db.commit")
-		commit_patcher.start()
-		self.addCleanup(commit_patcher.stop)
 		frappe.db.savepoint(SAVEPOINT)
 		self.addCleanup(frappe.db.rollback, save_point=SAVEPOINT)
 		self.addCleanup(frappe.set_user, "Administrator")

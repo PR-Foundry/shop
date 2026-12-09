@@ -9,7 +9,7 @@ again on a duplicate settlement.
 
 Self-contained: the fixtures are built here in the site's default company and do
 not rely on Shop's demo data (``before_tests``). Every test runs inside a savepoint
-with ``frappe.db.commit`` suppressed, so the tearDown rollback undoes every row;
+(``frappe.db.commit`` is not patched: nothing here commits), so the tearDown rollback undoes every row;
 the Error Log rows, which live in frappe's autocommitting log database, are
 deleted explicitly (STANDARD §5.5).
 """
@@ -30,7 +30,7 @@ SAVEPOINT = "shop_387_settlement"
 
 
 class SettlementTestCase(IntegrationTestCase):
-	"""Savepoint per test, commits suppressed, Error Log rows deleted afterwards."""
+	"""Savepoint per test, Error Log rows deleted afterwards."""
 
 	def setUp(self):
 		super().setUp()
@@ -38,12 +38,9 @@ class SettlementTestCase(IntegrationTestCase):
 		# rollback never reaches it, so only rows written after this mark are ours.
 		self._log_watermark = frappe.utils.now()
 		self._request_names: set[str] = set()
-		# Cleanups run last-in first-out: rollback, then un-patch commit, then
+		# Cleanups run last-in first-out: rollback, then
 		# delete the Error Log rows this test wrote.
 		self.addCleanup(self._delete_error_logs)
-		commit_patcher = patch("frappe.db.commit")
-		commit_patcher.start()
-		self.addCleanup(commit_patcher.stop)
 		frappe.db.savepoint(SAVEPOINT)
 		self.addCleanup(frappe.db.rollback, save_point=SAVEPOINT)
 
