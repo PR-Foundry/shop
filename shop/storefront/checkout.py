@@ -473,6 +473,7 @@ def create_contact(party: str, customer: dict, email: str):
 
 
 def create_address(party: str, customer: dict, address: dict):
+	address = _address_input(address)
 	existing = find_address(party, address)
 	if existing:
 		# bump modified so saved addresses stay ordered by last use
@@ -505,6 +506,8 @@ def find_address(party: str, address: dict) -> str | None:
 	quoted on the address as typed, and a door delivery must not land on an older foreign
 	Address that shares a street, city and postal code.
 	"""
+	# Plain strings only: a list in a filter value is read as an operator and would match any address.
+	address = _address_input(address)
 	links = frappe.get_all(
 		"Dynamic Link",
 		filters={"parenttype": "Address", "link_doctype": "Customer", "link_name": party},

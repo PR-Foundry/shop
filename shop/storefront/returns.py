@@ -53,7 +53,7 @@ def validate_item(order, item_code: str, qty: float):
 	if flt(qty) <= 0:
 		frappe.throw(_("Choose how many to return"))
 	if flt(qty) > flt(row.qty):
-		frappe.throw(_("You ordered only {0} of this item").format(int(row.qty)))
+		frappe.throw(_("You ordered only {0} of this item").format(f"{flt(row.qty):g}"))
 
 
 def validate_window(order):

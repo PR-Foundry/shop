@@ -75,6 +75,33 @@ class TestStorefrontSecurity(IntegrationTestCase):
 			with self.assertRaises(frappe.ValidationError):
 				returns.validate_item(frappe.get_doc("Sales Order", order), "SHOP-DEMO-003", qty)
 
+	def test_return_request_refuses_zero_and_negative_qty(self):
+		from shop.api import fulfillment as fulfillment_api
+		from shop.fulfillment import service
+
+		order, token = self.placed_order()
+		name = service.send(order, "manual")
+		fulfillment_api.mark_shipped(name, carrier="Delhivery", tracking_number="SEC-1")
+		for qty in (0, -1):
+			with self.assertRaises(frappe.ValidationError):
+				returns.create_request(
+					order=order,
+					item_code="SHOP-DEMO-003",
+					request_type="Return",
+					reason="x",
+					qty=qty,
+					token=token,
+				)
+		self.assertFalse(frappe.db.exists("Shop Return Request", {"sales_order": order}))
+
+	def test_find_address_ignores_list_values(self):
+		order, _token = self.placed_order()
+		party = frappe.db.get_value("Sales Order", order, "customer")
+		self.assertTrue(checkout.find_address(party, ADDRESS))
+		hostile = {key: ["like", "%"] for key in ADDRESS}
+		self.assertIsNone(checkout.find_address(party, hostile))
+		self.assertIsNone(checkout.find_address(party, {**ADDRESS, "city": ["like", "%"]}))
+
 	def test_get_products_decorates_only_the_page(self):
 		seen = []
 		original = catalog.decorate
@@ -89,9 +116,11 @@ class TestStorefrontSecurity(IntegrationTestCase):
 		from shop.storefront import product
 
 		# A request object makes the limiter act; a per-run address keeps counters from colliding.
-		frappe.local.request = SimpleNamespace(method="POST")
+		frappe.local.request = SimpleNamespace(method="POST", cookies={})
 		self.addCleanup(lambda: hasattr(frappe.local, "request") and delattr(frappe.local, "request"))
-		frappe.local.request_ip = f"198.51.100.{frappe.generate_hash(length=3)}"
+		previous_ip = getattr(frappe.local, "request_ip", None)
+		self.addCleanup(setattr, frappe.local, "request_ip", previous_ip)
+		frappe.local.request_ip = f"198.51.100.{frappe.generate_hash(length=12)}"
 		calls = {
 			"clear": (cart.clear, 60, {}),
 			"remove_coupon": (cart.remove_coupon, 60, {}),
@@ -114,7 +143,7 @@ class TestStorefrontSecurity(IntegrationTestCase):
 						fn(**kwargs)
 					except frappe.RateLimitExceededError:
 						self.fail(f"{label} limited before {limit} calls")
-					except Exception:
-						pass  # the call's own outcome is not under test
+					except (frappe.ValidationError, frappe.DoesNotExistError, frappe.PermissionError):
+						pass  # the call's own business outcome is not under test
 				with self.assertRaises(frappe.RateLimitExceededError):
 					fn(**kwargs)
