@@ -1,6 +1,11 @@
 {
 	"private": true,
 	"workspaces": ["frontend"],
+	"resolutions": {
+		"dompurify": "^3.5.1",
+		"prosemirror-view": "^1.42.3",
+		"ws": "^8.23.1"
+	},
 	"scripts": {
 		"postinstall": "cd frontend && yarn install",
 		"dev": "cd frontend && yarn dev",
