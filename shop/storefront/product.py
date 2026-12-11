@@ -1,10 +1,17 @@
 import frappe
+from frappe.rate_limiter import rate_limit
 
 from shop.storefront import pricing, stock
 
 
 @frappe.whitelist(allow_guest=True)
+@rate_limit(limit=120, seconds=60)
 def get_product(slug: str) -> dict:
+	return load_product(slug)
+
+
+# Page data (its own rate limit) calls this directly so a page view is not counted twice.
+def load_product(slug: str) -> dict:
 	name = frappe.db.get_value("Shop Product", {"slug": slug, "published": 1})
 	if not name:
 		frappe.throw(frappe._("Product not found"), frappe.DoesNotExistError)

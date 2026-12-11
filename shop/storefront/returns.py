@@ -1,5 +1,6 @@
 import frappe
 from frappe import _
+from frappe.rate_limiter import rate_limit
 from frappe.utils import add_days, flt, get_datetime, now_datetime
 
 from shop.storefront import orders as orders_module
@@ -9,6 +10,7 @@ OPEN_STATUSES = ("Requested", "Approved")
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
+@rate_limit(limit=10, seconds=60)
 def create_request(
 	order: str,
 	item_code: str,
@@ -37,7 +39,7 @@ def create_request(
 			"sales_order": order,
 			"item_code": item_code,
 			"request_type": request_type,
-			"qty": flt(qty) or 1,
+			"qty": flt(qty),
 			"reason": reason.strip(),
 		}
 	).insert(ignore_permissions=True)
@@ -48,6 +50,8 @@ def validate_item(order, item_code: str, qty: float):
 	row = next((item for item in order.items if item.item_code == item_code), None)
 	if not row:
 		frappe.throw(_("That item is not part of this order"))
+	if flt(qty) <= 0:
+		frappe.throw(_("Choose how many to return"))
 	if flt(qty) > flt(row.qty):
 		frappe.throw(_("You ordered only {0} of this item").format(int(row.qty)))
 

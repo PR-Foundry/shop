@@ -1,4 +1,5 @@
 import frappe
+from frappe.rate_limiter import rate_limit
 from frappe.utils import cint
 
 from shop.storefront import cart, catalog, checkout, orders, product
@@ -6,22 +7,30 @@ from shop.storefront import cart, catalog, checkout, orders, product
 PAGE_SIZE = 24
 
 
+def form_str(key: str) -> str | None:
+	"""A form value as a plain string; a JSON body can carry a list or dict, which is treated as absent."""
+	value = frappe.form_dict.get(key)
+	return value if isinstance(value, str) else None
+
+
 @frappe.whitelist(allow_guest=True)
+@rate_limit(limit=60, seconds=60)
 def home() -> dict:
 	return {
 		"store": store_details(),
 		"collections": catalog.get_collections(),
-		"featured_products": catalog.get_products(limit=8)["products"],
+		"featured_products": catalog.query_products(limit=8)["products"],
 	}
 
 
 @frappe.whitelist(allow_guest=True)
+@rate_limit(limit=60, seconds=60)
 def listing() -> dict:
-	form = frappe.form_dict
+	form = {key: form_str(key) for key in ("page", "price", "collection", "search", "sort", "stock")}
 	page = max(cint(form.get("page")) or 1, 1)
 	price_min, price_max = parse_price_bucket(form.get("price"))
 	collections = catalog.get_collections()
-	result = catalog.get_products(
+	result = catalog.query_products(
 		collection=form.get("collection"),
 		search=form.get("search"),
 		sort=form.get("sort") or "ranking",
@@ -146,17 +155,18 @@ def _route_slug(doctype: str) -> str | None:
 	in for the preview; with none, ``None``, and the caller renders the page with
 	only the store's details.
 	"""
-	return frappe.form_dict.slug or frappe.db.get_value(
+	return form_str("slug") or frappe.db.get_value(
 		doctype, {"published": 1}, "slug", order_by="modified desc"
 	)
 
 
 @frappe.whitelist(allow_guest=True)
+@rate_limit(limit=60, seconds=60)
 def product_page() -> dict:
 	slug = _route_slug("Shop Product")
 	if not slug:
 		return {"store": store_details()}
-	detail = product.get_product(slug)
+	detail = product.load_product(slug)
 	detail["image"] = detail["images"][0]["image"] if detail["images"] else None
 	detail["buy_item_code"] = detail.get("default_item_code") or detail["item"]
 	detail["description_text"] = frappe.utils.strip_html(detail.get("description") or "")
@@ -183,13 +193,14 @@ def product_page() -> dict:
 def related_products(detail: dict) -> list:
 	collections = detail.get("collections") or []
 	if collections:
-		result = catalog.get_products(collection=collections[0]["slug"], limit=5)["products"]
+		result = catalog.query_products(collection=collections[0]["slug"], limit=5)["products"]
 	else:
-		result = catalog.get_products(limit=5)["products"]
+		result = catalog.query_products(limit=5)["products"]
 	return [product for product in result if product.slug != detail["slug"]][:4]
 
 
 @frappe.whitelist(allow_guest=True)
+@rate_limit(limit=60, seconds=60)
 def collection_page() -> dict:
 	slug = _route_slug("Shop Collection")
 	if not slug:
@@ -205,7 +216,7 @@ def collection_page() -> dict:
 	return {
 		"store": store_details(),
 		"collection": collection,
-		**catalog.get_products(collection=slug, limit=PAGE_SIZE),
+		**catalog.query_products(collection=slug, limit=PAGE_SIZE),
 	}
 
 
@@ -226,14 +237,14 @@ def checkout_page() -> dict:
 
 @frappe.whitelist(allow_guest=True)
 def order_confirmation() -> dict:
-	form = frappe.form_dict
-	if not form.order_id:
+	order_id = form_str("order_id")
+	if not order_id:
 		# Builder's editor renders this page before an :order_id is chosen; an order is a
 		# customer's own, so no stand-in is picked: the page shows only the store (framework#411).
 		return {"store": store_details()}
 	return {
 		"store": store_details(),
-		"order": orders.get_order_summary(form.order_id, form.get("token")),
+		"order": orders.get_order_summary(order_id, form_str("token")),
 	}
 
 

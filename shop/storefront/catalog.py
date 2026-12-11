@@ -1,4 +1,5 @@
 import frappe
+from frappe.rate_limiter import rate_limit
 from frappe.utils import cint, flt
 
 from shop.storefront import pricing, stock
@@ -16,7 +17,23 @@ SORT_ORDERS = {
 
 
 @frappe.whitelist(allow_guest=True)
+@rate_limit(limit=120, seconds=60)
 def get_products(
+	collection: str | None = None,
+	search: str | None = None,
+	sort: str = "ranking",
+	start: int = 0,
+	limit: int = 24,
+	price_min: float | None = None,
+	price_max: float | None = None,
+	in_stock: bool = False,
+) -> dict:
+	return query_products(**locals())
+
+
+# The rate limit counts HTTP calls to get_products; page data (which has its own limit) calls this
+# directly so one page view is not counted twice against the same address.
+def query_products(
 	collection: str | None = None,
 	search: str | None = None,
 	sort: str = "ranking",
@@ -45,14 +62,22 @@ def get_products(
 		order_by=SORT_ORDERS.get(sort) or SORT_ORDERS["ranking"],
 		limit=MAX_CATALOG_SIZE,
 	)
+	start = cint(start)
+	limit = min(cint(limit) or 24, MAX_PAGE_SIZE)
+	needs_prices = (
+		price_min is not None or price_max is not None or in_stock or sort in ("price_asc", "price_desc")
+	)
+	if not needs_prices:
+		# Decorating is the costly part (images, prices, stock, ratings); only the page returned needs it.
+		page = products[start : start + limit]
+		decorate(page)
+		return {"products": page, "total": len(products)}
 	decorate(products)
 	products = apply_post_filters(products, price_min, price_max, in_stock)
 	if sort in ("price_asc", "price_desc"):
 		products.sort(key=lambda p: p.price if p.price is not None else float("inf"))
 		if sort == "price_desc":
 			products.reverse()
-	start = cint(start)
-	limit = min(cint(limit) or 24, MAX_PAGE_SIZE)
 	return {"products": products[start : start + limit], "total": len(products)}
 
 

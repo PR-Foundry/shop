@@ -66,6 +66,7 @@ def apply_coupon(code: str) -> dict:
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
+@rate_limit(limit=60, seconds=60)
 def remove_coupon() -> dict:
 	cart = resolve_cart()
 	if cart and cart.coupon_code:
@@ -75,6 +76,7 @@ def remove_coupon() -> dict:
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
+@rate_limit(limit=60, seconds=60)
 def clear() -> dict:
 	cart = resolve_cart()
 	if cart:

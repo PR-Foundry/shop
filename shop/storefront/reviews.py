@@ -7,6 +7,8 @@ REVIEWS_PER_HOUR = 10
 
 @frappe.whitelist(allow_guest=True)
 def get_reviews(product: str, start: int = 0, limit: int = 10) -> dict:
+	if not frappe.db.exists("Shop Product", {"name": product, "published": 1}):
+		frappe.throw(_("Product not found"), frappe.DoesNotExistError)
 	rows = frappe.get_all(
 		"Shop Review",
 		filters={"product": product},

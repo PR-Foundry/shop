@@ -53,7 +53,13 @@ def get_order_summary(name: str, token: str | None = None) -> dict:
 
 def can_view(name: str, token: str | None) -> bool:
 	"""The cart token doubles as the guest secret; the signed-in owner needs no token."""
-	if token and frappe.db.exists("Shop Cart", {"token": token, "sales_order": name}):
+	# A list or dict reaching a db filter is read as an operator expression, so only
+	# plain strings may be used as the secret or the order name.
+	if not isinstance(name, str) or not name:
+		return False
+	if isinstance(token, str) and token and frappe.db.exists(
+		"Shop Cart", {"token": token, "sales_order": name}
+	):
 		return True
 	customers = session_customers()
 	return bool(customers) and frappe.db.get_value("Sales Order", name, "customer") in customers
