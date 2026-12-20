@@ -73,10 +73,97 @@ class SessionIdentityTestCase(IntegrationTestCase):
 		frappe.set_user(email)
 		self.assertEqual(orders.session_customers(), [self.customer.name])
 
+	def make_shopper(self, label):
+		"""A second signed-in, hash-named shopper with a Customer and Contact of their own."""
+		run = frappe.generate_hash(length=8)
+		email = f"shop-468-{label}-{run}@example.test"
+		user = frappe.get_doc(
+			{"doctype": "User", "email": email, "first_name": label, "send_welcome_email": 0}
+		)
+		user.flags.random_id = True
+		user.insert(ignore_permissions=True)
+		customer = frappe.get_doc(
+			{"doctype": "Customer", "customer_name": f"Shop 468 {label} {run}", "customer_type": "Individual"}
+		).insert(ignore_permissions=True)
+		for contact in frappe.get_all("Contact", filters={"user": user.name}, pluck="name"):
+			frappe.delete_doc("Contact", contact, force=True, ignore_permissions=True)
+		contact = frappe.get_doc(
+			{
+				"doctype": "Contact",
+				"first_name": label,
+				"email_ids": [{"email_id": email, "is_primary": 1}],
+				"links": [{"link_doctype": "Customer", "link_name": customer.name}],
+			}
+		).insert(ignore_permissions=True)
+		# frappe fills Contact.user from the email on save; clear it so only the email arm links them
+		frappe.db.set_value("Contact", contact.name, "user", None)
+		return user.name, customer.name
+
 	def test_another_shopper_does_not_see_the_customer(self):
-		self.make_contact(user=self.user, email_ids=[{"email_id": self.email, "is_primary": 1}])
-		frappe.set_user("Guest")
-		self.assertEqual(orders.session_customers(), [])
+		"""Each signed-in shopper sees only their own customer."""
+		own = self.make_contact(email_ids=[{"email_id": self.email, "is_primary": 1}])
+		frappe.db.set_value("Contact", own.name, "user", None)
+		other_user, other_customer = self.make_shopper("other")
+		frappe.set_user(self.user)
+		self.assertEqual(orders.session_customers(), [self.customer.name])
+		frappe.set_user(other_user)
+		self.assertEqual(orders.session_customers(), [other_customer])
+
+	def test_shopper_cannot_link_own_contact_to_a_foreign_customer(self):
+		"""framework#468: fails when the Contact validate hook does nothing."""
+		_, victim = self.make_shopper("victim")
+		frappe.set_user(self.user)
+		contact = frappe.get_doc(
+			{
+				"doctype": "Contact",
+				"first_name": "Hash",
+				"email_ids": [{"email_id": self.email, "is_primary": 1}],
+				"links": [{"link_doctype": "Customer", "link_name": victim}],
+			}
+		)
+		with self.assertRaises(frappe.PermissionError):
+			contact.insert()
+		self.assertNotIn(victim, orders.session_customers())
+
+	def test_shopper_contact_without_a_party_link_still_saves(self):
+		frappe.set_user(self.user)
+		contact = frappe.get_doc(
+			{
+				"doctype": "Contact",
+				"first_name": "Hash",
+				"email_ids": [{"email_id": self.email, "is_primary": 1}],
+			}
+		).insert()
+		self.assertTrue(frappe.db.exists("Contact", contact.name))
+
+	def test_shopper_cannot_add_a_party_link_to_an_existing_contact(self):
+		_, victim = self.make_shopper("victim")
+		frappe.set_user(self.user)
+		contact = frappe.get_doc(
+			{
+				"doctype": "Contact",
+				"first_name": "Hash",
+				"email_ids": [{"email_id": self.email, "is_primary": 1}],
+			}
+		).insert()
+		contact.append("links", {"link_doctype": "Customer", "link_name": victim})
+		with self.assertRaises(frappe.PermissionError):
+			contact.save()
+		self.assertNotIn(victim, orders.session_customers())
+
+	def test_system_save_with_ignore_permissions_still_links(self):
+		"""Checkout and frappe's own user-to-contact creation save with ignore_permissions."""
+		frappe.set_user(self.user)
+		contact = frappe.get_doc(
+			{
+				"doctype": "Contact",
+				"first_name": "Hash",
+				"email_ids": [{"email_id": self.email, "is_primary": 1}],
+				"links": [{"link_doctype": "Customer", "link_name": self.customer.name}],
+			}
+		).insert(ignore_permissions=True)
+		self.assertEqual(orders.session_customers(), [self.customer.name])
+		self.assertTrue(contact.name)
 
 	def test_checkout_prefill_uses_the_address_not_the_hash(self):
 		"""Fails when prefill["email"] is session.user (a hash) or the phone lookup
