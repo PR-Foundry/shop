@@ -1,0 +1,87 @@
+"""Regression tests for PR-Foundry/framework#461: a signed-in shopper is found by who
+they are, not by their User name being their email.
+
+Upstream names new users with a random hash; the address lives only in ``User.email``.
+``session_customers()`` matched ``Contact Email.email_id`` against ``session.user``, so a
+hash-named shopper saw no orders, no saved addresses and no verified-purchase status.
+
+Users are created with ``flags.random_id`` (other apps' test hooks otherwise name them
+by email and hide the bug). Nothing here commits, so the rollback after each test
+removes every row.
+"""
+
+import frappe
+from frappe.tests import IntegrationTestCase
+
+from shop.storefront import checkout, orders
+
+
+class SessionIdentityTestCase(IntegrationTestCase):
+	def setUp(self):
+		super().setUp()
+		frappe.set_user("Administrator")
+		run = frappe.generate_hash(length=8)
+		self.email = f"shop-461-{run}@example.test"
+		user = frappe.get_doc(
+			{"doctype": "User", "email": self.email, "first_name": "Hash", "send_welcome_email": 0}
+		)
+		user.flags.random_id = True
+		user.insert(ignore_permissions=True)
+		self.user = user.name
+		self.assertNotEqual(self.user, self.email, "fixture must be a hash-named user")
+		self.customer = frappe.get_doc(
+			{"doctype": "Customer", "customer_name": f"Shop 461 {run}", "customer_type": "Individual"}
+		).insert(ignore_permissions=True)
+		for contact in frappe.get_all("Contact", filters={"user": self.user}, pluck="name"):
+			frappe.delete_doc("Contact", contact, force=True, ignore_permissions=True)
+		self.addCleanup(frappe.set_user, "Administrator")
+
+	def make_contact(self, **fields):
+		contact = frappe.get_doc(
+			{
+				"doctype": "Contact",
+				"first_name": "Hash",
+				"mobile_no": "0211234567",
+				"links": [{"link_doctype": "Customer", "link_name": self.customer.name}],
+				**fields,
+			}
+		).insert(ignore_permissions=True)
+		return contact
+
+	def test_customer_found_by_user_email_for_a_hash_named_user(self):
+		"""Fails when session_customers() matches Contact Email against session.user.
+		Contact has no ``user`` link here, as for a Contact made before sign-up."""
+		self.make_contact(email_ids=[{"email_id": self.email, "is_primary": 1}])
+		frappe.set_user(self.user)
+		self.assertEqual(orders.session_customers(), [self.customer.name])
+
+	def test_customer_found_by_contact_user_link(self):
+		"""Fails when the Contact.user link is not consulted: the Contact's address
+		differs from the account's, so only the user link ties them together."""
+		self.make_contact(user=self.user, email_ids=[{"email_id": f"other-{self.email}", "is_primary": 1}])
+		frappe.set_user(self.user)
+		self.assertEqual(orders.session_customers(), [self.customer.name])
+
+	def test_email_named_user_still_found(self):
+		"""No behaviour change for an existing email-named user."""
+		email = f"legacy-{self.email}"
+		frappe.get_doc(
+			{"doctype": "User", "email": email, "first_name": "Old", "send_welcome_email": 0}
+		).insert(ignore_permissions=True)
+		self.make_contact(email_ids=[{"email_id": email, "is_primary": 1}])
+		frappe.set_user(email)
+		self.assertEqual(orders.session_customers(), [self.customer.name])
+
+	def test_another_shopper_does_not_see_the_customer(self):
+		self.make_contact(user=self.user, email_ids=[{"email_id": self.email, "is_primary": 1}])
+		frappe.set_user("Guest")
+		self.assertEqual(orders.session_customers(), [])
+
+	def test_checkout_prefill_uses_the_address_not_the_hash(self):
+		"""Fails when prefill["email"] is session.user (a hash) or the phone lookup
+		matches Contact Email against it."""
+		self.make_contact(email_ids=[{"email_id": self.email, "is_primary": 1}])
+		frappe.set_user(self.user)
+		prefill = checkout.checkout_prefill()
+		self.assertEqual(prefill["email"], self.email)
+		self.assertEqual(prefill["phone"], "0211234567")

@@ -166,12 +166,32 @@ def shipping_label(order) -> str:
 	return pricing.format_amount(charge) if charge else "Free"
 
 
-def session_customers() -> list[str]:
-	if frappe.session.user in ("Guest", None):
+def session_email() -> str | None:
+	"""The signed-in user's email. New users are named by a random hash, not their
+	email (PR-Foundry/framework#461), so ``session.user`` is not an address."""
+	user = frappe.session.user
+	if user in ("Guest", None):
+		return None
+	return frappe.db.get_value("User", user, "email") or (user if "@" in user else None)
+
+
+def session_contacts() -> list[str]:
+	"""Contacts of the signed-in user: linked by ``Contact.user`` first, then by
+	email so a Contact made before the user existed (or an email-named user's) is
+	still found."""
+	user = frappe.session.user
+	if user in ("Guest", None):
 		return []
-	contacts = frappe.get_all(
-		"Contact Email", filters={"email_id": frappe.session.user}, pluck="parent"
+	contacts = set(frappe.get_all("Contact", filters={"user": user}, pluck="name"))
+	emails = {user, session_email()} - {None}
+	contacts.update(
+		frappe.get_all("Contact Email", filters={"email_id": ["in", list(emails)]}, pluck="parent")
 	)
+	return sorted(contacts)
+
+
+def session_customers() -> list[str]:
+	contacts = session_contacts()
 	if not contacts:
 		return []
 	return frappe.get_all(

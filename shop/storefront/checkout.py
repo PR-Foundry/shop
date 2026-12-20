@@ -48,27 +48,32 @@ def checkout_prefill() -> dict:
 	user = frappe.session.user
 	if user in ("Guest", None, "Administrator"):
 		return prefill
-	prefill["email"] = user
+	from shop.storefront.orders import session_email
+
+	prefill["email"] = session_email() or ""
 	prefill["full_name"] = frappe.db.get_value("User", user, "full_name") or ""
 	from shop.storefront.orders import session_customers
 
 	customers = session_customers()
 	if not customers:
 		return prefill
-	prefill["phone"] = contact_phone(user) or ""
+	prefill["phone"] = contact_phone() or ""
 	address = last_shipping_address(customers)
 	for field, value in (address or {}).items():
 		prefill[field] = value or ""
 	return prefill
 
 
-def contact_phone(user: str) -> str | None:
-	contact = frappe.db.get_value("Contact Email", {"email_id": user}, "parent")
-	if not contact:
-		return None
-	return frappe.db.get_value("Contact", contact, "mobile_no") or frappe.db.get_value(
-		"Contact", contact, "phone"
-	)
+def contact_phone() -> str | None:
+	from shop.storefront.orders import session_contacts
+
+	for contact in session_contacts():
+		phone = frappe.db.get_value("Contact", contact, "mobile_no") or frappe.db.get_value(
+			"Contact", contact, "phone"
+		)
+		if phone:
+			return phone
+	return None
 
 
 ADDRESS_FIELDS = ("address_line1", "address_line2", "city", "state", "country", "pincode")
