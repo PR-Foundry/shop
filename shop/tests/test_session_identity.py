@@ -41,7 +41,8 @@ class SessionIdentityTestCase(IntegrationTestCase):
 			{
 				"doctype": "Contact",
 				"first_name": "Hash",
-				"mobile_no": "0211234567",
+				# frappe derives mobile_no from the primary phone_nos row on save
+				"phone_nos": [{"phone": "0211234567", "is_primary_mobile_no": 1}],
 				"links": [{"link_doctype": "Customer", "link_name": self.customer.name}],
 				**fields,
 			}
