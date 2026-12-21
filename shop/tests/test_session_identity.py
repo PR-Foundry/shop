@@ -173,3 +173,57 @@ class SessionIdentityTestCase(IntegrationTestCase):
 		prefill = checkout.checkout_prefill()
 		self.assertEqual(prefill["email"], self.email)
 		self.assertEqual(prefill["phone"], "0211234567")
+
+	def test_contact_owned_by_another_user_is_not_matched_by_email(self):
+		"""framework#468: fails when the email arm ignores ``Contact.user``.
+
+		The Contact belongs to the first user and lists an address the second user holds; the
+		second user must not inherit its Customer. ``Contact.user`` is set with db_set because
+		frappe fills it from the email on save."""
+		other_user, _ = self.make_shopper("owner")
+		owned = self.make_contact(email_ids=[{"email_id": self.email, "is_primary": 1}])
+		frappe.db.set_value("Contact", owned.name, "user", other_user)
+		frappe.set_user(self.user)
+		self.assertEqual(orders.session_customers(), [])
+
+	def test_ownerless_contact_is_still_matched_by_email(self):
+		"""The email arm keeps working for a Contact nobody owns."""
+		owned = self.make_contact(email_ids=[{"email_id": self.email, "is_primary": 1}])
+		frappe.db.set_value("Contact", owned.name, "user", None)
+		frappe.set_user(self.user)
+		self.assertEqual(orders.session_customers(), [self.customer.name])
+
+	def test_shopper_cannot_link_an_address_to_a_foreign_customer(self):
+		"""framework#468: fails when the Address validate hook is not registered."""
+		# client_app ships the identical rule; without removing it this passes whether or not shop's hook works.
+		hooks = frappe.get_doc_hooks()
+		prior = hooks.get("Address", {}).get("validate")
+		if prior:
+			hooks["Address"]["validate"] = [m for m in prior if not m.startswith("client_app.")]
+			self.addCleanup(hooks["Address"].__setitem__, "validate", prior)
+		self.assertIn("shop.contact_guard.refuse_party_link", frappe.get_doc_hooks()["Address"]["validate"])
+		_, victim = self.make_shopper("addr-victim")
+		frappe.set_user(self.user)
+		address = frappe.get_doc(
+			{
+				"doctype": "Address",
+				"address_title": "Planted",
+				"address_type": "Shipping",
+				"address_line1": "1 Attacker Road",
+				"city": "Nowhere",
+				"country": frappe.db.get_default("country") or "South Africa",
+				"links": [{"link_doctype": "Customer", "link_name": victim}],
+			}
+		)
+		with self.assertRaises(frappe.PermissionError):
+			address.insert()
+
+	def test_checkout_still_creates_the_shoppers_own_address(self):
+		"""The trusted checkout path saves with ignore_permissions and is unaffected."""
+		frappe.set_user(self.user)
+		doc = checkout.create_address(
+			self.customer.name,
+			{"full_name": "Hash", "email": self.email},
+			{"address_line1": "2 Home Street", "city": "Town", "pincode": "0001", "country": "South Africa"},
+		)
+		self.assertTrue(frappe.db.exists("Address", doc.name))

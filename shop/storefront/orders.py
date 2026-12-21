@@ -184,9 +184,14 @@ def session_contacts() -> list[str]:
 		return []
 	contacts = set(frappe.get_all("Contact", filters={"user": user}, pluck="name"))
 	emails = {user, session_email()} - {None}
-	contacts.update(
-		frappe.get_all("Contact Email", filters={"email_id": ["in", list(emails)]}, pluck="parent")
-	)
+	by_email = frappe.get_all("Contact Email", filters={"email_id": ["in", list(emails)]}, pluck="parent")
+	if by_email:
+		# A Contact owned by another User is theirs, whatever address it lists (PR-Foundry/framework#468).
+		contacts.update(
+			row.name
+			for row in frappe.get_all("Contact", filters={"name": ["in", by_email]}, fields=["name", "user"])
+			if not row.user
+		)
 	return sorted(contacts)
 
 

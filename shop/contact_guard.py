@@ -4,6 +4,9 @@ PR-Foundry/framework#468: role All may create and write its own Contact through 
 REST API, and frappe only checks that a Dynamic Link target exists. The storefront
 identifies a shopper by the Contact whose email matches their User, so a Contact
 linked to a foreign Customer exposed that customer's orders and addresses.
+
+Address carries the same ``links`` table and the same role-All write, and checkout pre-fills
+and lists the Addresses linked to the shopper's Customer, so the one rule guards both.
 """
 
 import frappe
@@ -21,7 +24,7 @@ def _party_links(doc) -> set[tuple[str, str]]:
 
 
 def refuse_party_link(doc, method=None):
-	"""Contact ``validate``: a non-System user may not add or change a party link."""
+	"""Contact and Address ``validate``: a non-System user may not add or change a party link."""
 	if doc.flags.ignore_permissions:
 		return
 	user = frappe.session.user
