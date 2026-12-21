@@ -453,14 +453,25 @@ def get_or_create_customer(customer: dict) -> str:
 
 
 def find_customer_by_email(email: str) -> str | None:
-	contact = frappe.db.get_value("Contact Email", {"email_id": email}, "parent")
-	if not contact:
-		return None
-	return frappe.db.get_value(
-		"Dynamic Link",
-		{"parenttype": "Contact", "parent": contact, "link_doctype": "Customer"},
-		"link_name",
+	"""The Customer a Contact holding ``email`` belongs to.
+
+	Only a Contact with a Customer Dynamic Link counts: a link-less Contact that holds
+	someone's address would otherwise hide their real Contact and make guest checkout
+	create a duplicate Customer (framework#468). Ordered so the pick is repeatable.
+	"""
+	rows = frappe.db.sql(
+		"""
+		SELECT dl.link_name
+		FROM `tabContact Email` ce
+		JOIN `tabDynamic Link` dl
+			ON dl.parent = ce.parent AND dl.parenttype = 'Contact' AND dl.link_doctype = 'Customer'
+		WHERE ce.email_id = %s AND ce.parenttype = 'Contact'
+		ORDER BY ce.creation, ce.name, dl.idx
+		LIMIT 1
+		""",
+		(email,),
 	)
+	return rows[0][0] if rows else None
 
 
 def create_contact(party: str, customer: dict, email: str):

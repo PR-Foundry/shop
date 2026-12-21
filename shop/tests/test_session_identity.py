@@ -227,3 +227,18 @@ class SessionIdentityTestCase(IntegrationTestCase):
 			{"address_line1": "2 Home Street", "city": "Town", "pincode": "0001", "country": "South Africa"},
 		)
 		self.assertTrue(frappe.db.exists("Address", doc.name))
+
+	def test_find_customer_by_email_skips_a_contact_with_no_customer_link(self):
+		"""framework#468: a link-less Contact holding the address, older than the real one,
+		used to be the first row found, so guest checkout made a duplicate Customer."""
+		email = f"linkless-{self.email}"
+		planted = frappe.get_doc(
+			{
+				"doctype": "Contact",
+				"first_name": "Planted",
+				"email_ids": [{"email_id": email, "is_primary": 1}],
+			}
+		).insert(ignore_permissions=True)
+		frappe.db.set_value("Contact Email", {"parent": planted.name}, "creation", "2000-01-01 00:00:00")
+		self.make_contact(email_ids=[{"email_id": email, "is_primary": 1}])
+		self.assertEqual(checkout.find_customer_by_email(email), self.customer.name)
